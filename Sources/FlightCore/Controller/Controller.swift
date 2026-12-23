@@ -76,19 +76,23 @@ public final class Controller {
                 throw ControllerError.notVerified
             }
         } catch {
-            do {
-                if let partial = try file(in: folder) {
-                    if try session.read(partial) == original { throw error }
-                    try session.delete(partial)
-                }
-                try session.add(original, named: old.name, to: folder.handle, in: storage)
-                guard let restored = try file(in: folder), try session.read(restored) == original else { throw ControllerError.notVerified }
-            } catch let second where (second as NSError) != (error as NSError) {
-                throw ControllerError.slotLeftEmpty(backup: backup)
-            }
+            guard restore(original, named: old.name, to: folder) else { throw ControllerError.slotLeftEmpty(backup: backup) }
             throw error
         }
         return backup
+    }
+
+    private func restore(_ data: Data, named name: String, to folder: MTPSession.Object) -> Bool {
+        do {
+            if let file = try file(in: folder) {
+                if try session.read(file) == data { return true }
+                try session.delete(file)
+            }
+            try session.add(data, named: name, to: folder.handle, in: storage)
+            return try file(in: folder).map(session.read) == data
+        } catch {
+            return false
+        }
     }
 
     private func file(in folder: MTPSession.Object) throws -> MTPSession.Object? {
