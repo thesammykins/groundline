@@ -33,7 +33,7 @@ do {
             print("""
                 flight \(index + 1): \(flight.waypoints.count) points, \(c.photos) photos, \(m(c.distance)), \(Int(c.minutes.rounded(.up))) min
                   above ground \(m(c.lowestAboveGround)) to \(m(c.highestAboveGround)), above take-off up to \(m(c.highestAboveTakeOff))
-                  set in DJI Fly: max altitude \(m(c.highestAboveTakeOff + 10)), return height \(m(c.returnHeight)) (up to \(m(c.returnAboveGround)) above ground)
+                  set in DJI Fly: max altitude \(m(max(c.highestAboveTakeOff, c.returnHeight) + 10)), return height \(m(c.returnHeight)) (up to \(m(c.returnAboveGround)) above ground)
                 """)
             for issue in c.blocking { print("  blocked: \(issue.message)") }
             if arguments.count >= 3 {

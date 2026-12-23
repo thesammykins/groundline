@@ -1,7 +1,7 @@
 import Foundation
 
 /// What the pilot asked for. This is the saved document; everything else is derived from it.
-public struct FlightPlan: Sendable, Codable {
+public struct FlightPlan: Sendable, Codable, Equatable {
     public var name: String
     public var aircraftID: Aircraft.ID
     public var megapixels: Int
@@ -41,9 +41,15 @@ public struct Limits: Sendable, Codable, Equatable {
         self.ceiling = ceiling
         self.clearance = clearance
     }
+
+    /// Heights that keep a leg following the ground inside the limits, on heights from `source`.
+    public func heights(over source: ElevationSource) -> ClosedRange<Double> {
+        let low = clearance + Site.tolerance
+        return low...max(low, ceiling - source.margin - Site.tolerance)
+    }
 }
 
-public enum Route: Sendable, Codable {
+public enum Route: Sendable, Codable, Equatable {
     case survey(Survey)
     case orbit(Orbit)
     case points(PointRoute)
@@ -63,7 +69,7 @@ public enum Route: Sendable, Codable {
 }
 
 /// Parallel lines over an area.
-public struct Survey: Sendable, Codable {
+public struct Survey: Sendable, Codable, Equatable {
     public enum Purpose: String, Sendable, Codable, CaseIterable {
         /// One set of lines, camera straight down.
         case map
@@ -92,7 +98,7 @@ public struct Survey: Sendable, Codable {
 }
 
 /// Level rings around a building or other structure, camera on its centre.
-public struct Orbit: Sendable, Codable {
+public struct Orbit: Sendable, Codable, Equatable {
     public var centre: Coordinate
     public var radius: Double
     /// Above the ground at the centre, one ring for each.
@@ -109,8 +115,8 @@ public struct Orbit: Sendable, Codable {
 }
 
 /// Points placed by hand.
-public struct PointRoute: Sendable, Codable {
-    public struct Stop: Sendable, Codable {
+public struct PointRoute: Sendable, Codable, Equatable {
+    public struct Stop: Sendable, Codable, Equatable {
         public var place: Coordinate
         public var height: Height
         /// Camera tilt: -90 is straight down, 0 is level.
@@ -127,7 +133,7 @@ public struct PointRoute: Sendable, Codable {
         }
     }
 
-    public enum Height: Sendable, Codable {
+    public enum Height: Sendable, Codable, Equatable {
         case aboveGround(Double)
         case aboveTakeOff(Double)
     }

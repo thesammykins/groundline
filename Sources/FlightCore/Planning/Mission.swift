@@ -10,6 +10,20 @@ public struct Mission: Sendable {
     public let bearing: Double?
 
     public var isReady: Bool { flights.allSatisfy { $0.check.blocking.isEmpty } }
+
+    /// Height to set for Return to Home in DJI Fly, high enough for every flight.
+    public var returnHeight: Double { flights.map(\.check.returnHeight).max() ?? 0 }
+
+    /// How high above the ground Return to Home gets with that one setting. A flight that would
+    /// have managed with a lower one gets higher than its own check says.
+    public var returnAboveGround: Double {
+        flights.map { max($0.check.returnAboveGround, returnHeight - $0.check.lowestOnReturn) }.max() ?? 0
+    }
+
+    /// Max Altitude to set in DJI Fly, with room for the route and for Return to Home.
+    public var maxAltitude: Double {
+        (max(flights.map(\.check.highestAboveTakeOff).max() ?? 0, returnHeight) + 10).rounded(.up)
+    }
 }
 
 /// One battery: takes off, flies, comes back over the take-off point and lands.
@@ -42,18 +56,33 @@ public enum FlightIssue: Error, Sendable, Equatable {
     case tooLong(minutes: Double, limit: Double)
 
     public var message: String {
+        guard let waypoint else { return summary }
+        return "\(summary) This is at waypoint \(waypoint + 1)."
+    }
+
+    private var waypoint: Int? {
+        switch self {
+        case .aboveCeiling(_, _, let at), .belowClearance(_, _, let at), .belowTakeOff(_, let at), .noGroundData(let at): at
+        case .beyondDJILimit, .tooManyWaypoints, .tooLong: nil
+        }
+    }
+
+    /// What is wrong, without the waypoint. Waypoints include ones the planner added, so their
+    /// numbers mean nothing next to points placed by hand.
+    public var summary: String {
         func m(_ value: Double) -> String { "\(Int(value.rounded())) m" }
+        // Heights round away from the limit they break, so 118.3 m never reads as the 118 m allowed.
         return switch self {
-        case .aboveCeiling(let height, let limit, let at):
-            "Reaches \(m(height)) above the ground after point \(at + 1). The most this ground data allows is \(m(limit))."
-        case .belowClearance(let height, let limit, let at):
-            "Drops to \(m(height)) above the ground after point \(at + 1). Your clearance is \(m(limit))."
-        case .belowTakeOff(let height, let at):
-            "Point \(at + 1) is \(m(height)) relative to take-off. DJI Fly needs at least 2 m, so take off from lower ground."
+        case .aboveCeiling(let height, let limit, _):
+            "Reaches \(m(height.rounded(.up))) above the ground. The most this ground data allows is \(m(limit))."
+        case .belowClearance(let height, let limit, _):
+            "Drops to \(m(height.rounded(.down))) above the ground. Your clearance is \(m(limit))."
+        case .belowTakeOff(let height, _):
+            "Drops to \(m(height.rounded(.down))) relative to take-off. DJI Fly needs at least 2 m, so take off from lower ground."
         case .beyondDJILimit(let height):
             "Climbs \(m(height)) above take-off. DJI drones stop at 500 m."
-        case .noGroundData(let at):
-            "There are no ground heights after point \(at + 1)."
+        case .noGroundData:
+            "Part of the route has no ground heights."
         case .tooManyWaypoints(let count):
             "Needs \(count) waypoints. DJI Fly holds 200."
         case .tooLong(let minutes, let limit):

@@ -148,11 +148,7 @@ struct Site {
         home = elevation.ground(at: plan.takeOff)
     }
 
-    /// Heights above ground that keep a following leg inside the limits.
-    var heights: ClosedRange<Double> {
-        let low = limits.clearance + Self.tolerance
-        return low...max(low, limits.ceiling - elevation.source.margin - Self.tolerance)
-    }
+    var heights: ClosedRange<Double> { limits.heights(over: elevation.source) }
 
     /// Height of the ground above the take-off point.
     func rise(_ p: Point) -> Double? {

@@ -132,7 +132,12 @@ public enum Elevation {
             .init(name: "BBOX", value: box.map { String(format: "%.12f", $0) }.joined(separator: ",")),
             .init(name: "WIDTH", value: "\(Int(right - left) + 1)"), .init(name: "HEIGHT", value: "\(Int(bottom - top) + 1)"),
         ]
-        let (data, response) = try await URLSession.shared.data(from: url.url!)
+        let data: Data, response: URLResponse
+        do {
+            (data, response) = try await URLSession.shared.data(from: url.url!)
+        } catch let error as URLError where error.code != .cancelled {
+            throw PlanError.terrain("Geoscience Australia's elevation service cannot be reached. \(error.localizedDescription)")
+        }
         guard (response as? HTTPURLResponse)?.statusCode == 200 else {
             throw PlanError.terrain("Geoscience Australia's elevation service is not answering. Try again soon.")
         }
