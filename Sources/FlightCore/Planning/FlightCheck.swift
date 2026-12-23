@@ -23,7 +23,8 @@ public struct FlightCheck: Sendable {
     private(set) var lowestOnReturn = 0.0
 
     static let climbRate = 3.0
-    static let waypointLimit = 200
+    /// DJI Fly holds 200, but pilots report the RC 2 freezing on missions of 100 to 200.
+    static let waypointLimit = 150
 
     init(_ waypoints: [Waypoint], takeOff: Coordinate, elevation: ElevationGrid, limits: Limits, plannedMinutes: Double) {
         let frame = LocalFrame(origin: takeOff)

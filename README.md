@@ -23,6 +23,7 @@ swift run groundline send site.json 1 <mission>  # replace a mission with flight
   `parallel` action groups. A camera tilt and a photo at the same waypoint give a photo at the wrong angle.
 - **DJI Fly has no import.** It only lists missions it made, so `Controller` replaces the file of one of those, after backing
   it up, and copies the drone's model code from it.
+- **Flights stop at 150 waypoints.** DJI Fly holds 200, but pilots report the RC 2 freezing on missions of 100 to 200.
 
 - **MTP cannot overwrite**, so a cable pulled mid-copy leaves the mission's folder empty. `Controller` notes the backup before
   it deletes anything, lists that mission as unfinished, and finishes the job when it is replaced again.

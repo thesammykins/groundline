@@ -84,7 +84,7 @@ public enum FlightIssue: Error, Sendable, Equatable {
         case .noGroundData:
             "Part of the route has no ground heights."
         case .tooManyWaypoints(let count):
-            "Needs \(count) waypoints. DJI Fly holds 200."
+            "Needs \(count) waypoints. Flights stop at \(FlightCheck.waypointLimit), because longer ones have frozen controllers."
         case .tooLong(let minutes, let limit):
             "Takes \(Int(minutes.rounded(.up))) minutes. Plan for \(Int(limit)) on one battery."
         }
