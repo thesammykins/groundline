@@ -3,9 +3,10 @@
 Plans photogrammetry flights for DJI Fly drones and puts them on a DJI RC over USB. Flights hold their height above the
 ground itself, so on a hill the drone can climb well past 120 m above take-off while staying under 120 m above the ground.
 
-`FlightCore` does the work and `groundline` is its command line. There is no app window yet.
+`FlightCore` does the work. `GroundlineApp` is the Mac app and `groundline` is a command line over the same code.
 
 ```
+App/build.sh                                     # builds App/build/Groundline.app
 swift run groundline plan site.json flights/     # one KMZ per battery
 swift run groundline controller                  # list the missions on a plugged-in DJI RC; changes nothing
 swift run groundline send site.json 1 <mission>  # replace a mission with flight 1
@@ -22,6 +23,13 @@ swift run groundline send site.json 1 <mission>  # replace a mission with flight
   `parallel` action groups. A camera tilt and a photo at the same waypoint give a photo at the wrong angle.
 - **DJI Fly has no import.** It only lists missions it made, so `Controller` replaces the file of one of those, after backing
   it up, and copies the drone's model code from it.
+
+- **MTP cannot overwrite**, so a cable pulled mid-copy leaves the mission's folder empty. `Controller` notes the backup before
+  it deletes anything, lists that mission as unfinished, and finishes the job when it is replaced again.
+- **One Return Height covers every flight in a mission**, because it is one setting in DJI Fly. Use `Mission.returnHeight` and
+  `Mission.returnAboveGround`; a single flight's own numbers can be lower.
+
+Backups are in `~/Library/Application Support/Groundline/Backups`.
 
 ## Ground heights
 

@@ -7,9 +7,11 @@ let package = Package(
     products: [
         .library(name: "FlightCore", targets: ["FlightCore"]),
         .executable(name: "groundline", targets: ["groundline"]),
+        .executable(name: "GroundlineApp", targets: ["GroundlineApp"]),
     ],
     targets: [
         .target(name: "FlightCore"),
         .executableTarget(name: "groundline", dependencies: ["FlightCore"]),
+        .executableTarget(name: "GroundlineApp", dependencies: ["FlightCore"]),
     ]
 )

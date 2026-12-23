@@ -1,0 +1,389 @@
+import FlightCore
+import MapKit
+import Observation
+
+/// The plan being edited and everything worked out from it. Changes show at once; `commit`
+/// hands them to the document, which makes one undo step of them.
+@MainActor @Observable
+final class PlanEditor {
+    enum Mode: String, CaseIterable {
+        case map = "Map"
+        case model = "3D Model"
+        case points = "Points"
+    }
+
+    /// Something that can be dragged on the map.
+    enum Handle: Equatable {
+        case takeOff
+        case corner(Int)
+        /// The middle of the side after this corner. Dragging it makes a new corner.
+        case side(Int)
+        case stop(Int)
+    }
+
+    private(set) var plan: FlightPlan?
+    private(set) var ground: ElevationGrid?
+    private(set) var mission: Mission?
+    private(set) var paths: [FlightPath] = []
+    /// Why there is no mission.
+    private(set) var problem: String?
+    private(set) var isLoadingGround = false
+    private(set) var groundFailed = false
+
+    /// Which flight the profile shows.
+    var flight = 0
+    /// The selected corner or stop.
+    var selection: Int?
+    /// Metres along the flight, under the pointer or where Play has got to.
+    var cursor: Double?
+    private(set) var isPlaying = false
+
+    @ObservationIgnored var onCommit: (FlightPlan) -> Void = { _ in }
+    @ObservationIgnored private var lastSurvey: Survey?
+    @ObservationIgnored private var lastPoints: PointRoute?
+    /// The plan `mission` was worked out from.
+    private var planned: FlightPlan?
+    @ObservationIgnored private var wanted: (FlightPlan, ElevationGrid)?
+    @ObservationIgnored private var isPlanning = false
+    @ObservationIgnored private var loading: Task<Void, Never>?
+    @ObservationIgnored private var loadedPlaces: [Coordinate] = []
+    @ObservationIgnored private var player: Task<Void, Never>?
+
+    var mode: Mode? {
+        switch plan?.route {
+        case .survey(let survey): survey.purpose == .map ? .map : .model
+        case .points: .points
+        case .orbit, nil: nil
+        }
+    }
+
+    var path: FlightPath? { paths.isEmpty ? nil : paths[min(flight, paths.count - 1)] }
+
+    /// Worked out from the plan as it is now, over its own ground, with nothing blocking.
+    var isReady: Bool { mission?.isReady == true && planned == plan && !isLoadingGround && !groundFailed }
+
+    /// Heights a flight can hold here.
+    var heights: ClosedRange<Double> { (plan?.limits ?? Limits()).heights(over: ground?.source ?? .lidar5m) }
+
+    // MARK: Documents
+
+    /// Shows the document's plan: on opening, and after undo or redo.
+    func show(_ new: FlightPlan?) {
+        guard new != plan else { return }
+        plan = new
+        if let count = new?.handleCount, let selection, selection >= count { self.selection = nil }
+        update()
+        loadGroundIfNeeded()
+    }
+
+    func start(at centre: CLLocationCoordinate2D, size: Double, aircraft: Aircraft) {
+        guard let middle = try? Coordinate(latitude: centre.latitude, longitude: centre.longitude) else { return }
+        let frame = LocalFrame(origin: middle), half = min(max(size / 5, 30), 150)
+        plan = FlightPlan(
+            name: "Groundline plan", aircraftID: aircraft.id, megapixels: aircraft.photoModes[0].megapixels,
+            takeOff: frame.coordinate(Point(0, -half * 1.25)),
+            route: .survey(Survey(purpose: .map, area: Self.square(half, in: frame), height: 60)))
+        commit()
+    }
+
+    func change(_ edit: (inout FlightPlan) -> Void) {
+        guard var new = plan else { return }
+        edit(&new)
+        guard new != plan else { return }
+        plan = new
+        cursor = nil
+        update()
+    }
+
+    func commit() {
+        guard let plan else { return }
+        onCommit(plan)
+        loadGroundIfNeeded()
+    }
+
+    // MARK: Editing
+
+    func setMode(_ new: Mode) {
+        guard let plan, new != mode else { return }
+        switch plan.route {
+        case .survey(let survey): lastSurvey = survey
+        case .points(let route): lastPoints = route
+        case .orbit: break
+        }
+        stop()
+        flight = 0
+        change { plan in
+            switch new {
+            case .map, .model:
+                let purpose = new == .map ? Survey.Purpose.map : .model
+                let standard = Survey(purpose: purpose, area: lastSurvey?.area ?? Self.area(around: plan), height: 60)
+                var survey = lastSurvey ?? standard
+                if survey.purpose != purpose { survey.sideOverlap = standard.sideOverlap }
+                survey.purpose = purpose
+                plan.route = .survey(survey)
+                selection = nil
+            case .points:
+                let survey = lastSurvey
+                plan.route = .points(lastPoints ?? PointRoute(stops: (survey?.area ?? Self.area(around: plan)).map {
+                    .init(place: $0, height: .aboveGround(survey?.height ?? 60))
+                }))
+                selection = plan.handleCount > 0 ? 0 : nil
+            }
+        }
+        commit()
+    }
+
+    /// Returns the handle to keep dragging: pulling on a side turns it into a corner.
+    func move(_ handle: Handle, to place: Coordinate) -> Handle {
+        var result = handle
+        change { plan in
+            switch (handle, plan.route) {
+            case (.takeOff, _): plan.takeOff = place
+            case (.corner(let i), .survey(var survey)):
+                survey.area[i] = place
+                plan.route = .survey(survey)
+            case (.side(let i), .survey(var survey)):
+                survey.area.insert(place, at: i + 1)
+                plan.route = .survey(survey)
+                result = .corner(i + 1)
+                selection = i + 1
+            case (.stop(let i), .points(var route)):
+                route.stops[i].place = place
+                plan.route = .points(route)
+            default: break
+            }
+        }
+        return result
+    }
+
+    /// Adds a stop at the end, or between its neighbours when it lands on the flight line.
+    func addStop(at place: Coordinate, along: Double?) {
+        let before = along.map { along in path?.marks.filter { mark in
+            if case .stop = mark.kind { mark.along < along } else { false }
+        }.count ?? 0 }
+        change { plan in
+            guard case .points(var route) = plan.route else { return }
+            var stop = selection.flatMap { route.stops.indices.contains($0) ? route.stops[$0] : nil }
+                ?? .init(place: place, height: .aboveGround(60))
+            stop.height = .aboveGround(selection.flatMap(stopHeight) ?? 60)
+            stop.place = place
+            let index = min(before ?? route.stops.count, route.stops.count)
+            route.stops.insert(stop, at: index)
+            plan.route = .points(route)
+            selection = index
+        }
+        commit()
+    }
+
+    var canRemoveSelection: Bool {
+        guard let selection, let plan, selection < plan.handleCount else { return false }
+        if case .survey(let survey) = plan.route { return survey.area.count > 3 }
+        return true
+    }
+
+    func removeSelection() {
+        guard canRemoveSelection, let index = selection else { return }
+        change { plan in
+            switch plan.route {
+            case .survey(var survey):
+                survey.area.remove(at: index)
+                plan.route = .survey(survey)
+                selection = nil
+            case .points(var route):
+                route.stops.remove(at: index)
+                plan.route = .points(route)
+                selection = route.stops.isEmpty ? nil : min(index, route.stops.count - 1)
+            case .orbit: break
+            }
+        }
+        commit()
+    }
+
+    func nudgeSelection(east: Double, north: Double) {
+        guard let selection, let plan else { return }
+        let handle: Handle, place: Coordinate
+        switch plan.route {
+        case .survey(let survey) where survey.area.indices.contains(selection): (handle, place) = (.corner(selection), survey.area[selection])
+        case .points(let route) where route.stops.indices.contains(selection): (handle, place) = (.stop(selection), route.stops[selection].place)
+        default: return
+        }
+        _ = move(handle, to: LocalFrame(origin: place).coordinate(Point(east, north)))
+        commit()
+    }
+
+    func stopHeight(_ index: Int) -> Double? {
+        guard case .points(let route) = plan?.route, route.stops.indices.contains(index) else { return nil }
+        return switch route.stops[index].height {
+        case .aboveGround(let height): height
+        case .aboveTakeOff: path?.mark(forStop: index).map { $0.height - $0.ground }
+        }
+    }
+
+    func setStopHeight(_ index: Int, _ height: Double) {
+        changePoints { if $0.stops.indices.contains(index) { $0.stops[index].height = .aboveGround(clamped(height)) } }
+    }
+
+    func setSurveyHeight(_ height: Double) { changeSurvey { $0.height = clamped(height) } }
+
+    func changeSurvey(_ edit: (inout Survey) -> Void) {
+        change { plan in
+            guard case .survey(var survey) = plan.route else { return }
+            edit(&survey)
+            plan.route = .survey(survey)
+        }
+    }
+
+    func changePoints(_ edit: (inout PointRoute) -> Void) {
+        change { plan in
+            guard case .points(var route) = plan.route else { return }
+            edit(&route)
+            plan.route = .points(route)
+        }
+    }
+
+    /// Brings heights that no longer fit back inside the new limits.
+    func setLimits(_ limits: Limits) {
+        let heights = limits.heights(over: ground?.source ?? .lidar5m)
+        func fitted(_ height: Double) -> Double { min(max(height, heights.lowerBound), heights.upperBound) }
+        change { plan in
+            plan.limits = limits
+            switch plan.route {
+            case .survey(var survey):
+                survey.height = fitted(survey.height)
+                plan.route = .survey(survey)
+            case .points(var route):
+                for index in route.stops.indices {
+                    if case .aboveGround(let height) = route.stops[index].height { route.stops[index].height = .aboveGround(fitted(height)) }
+                }
+                plan.route = .points(route)
+            case .orbit: break
+            }
+        }
+        commit()
+    }
+
+    private func clamped(_ height: Double) -> Double { min(max(height.rounded(), heights.lowerBound), heights.upperBound) }
+
+    // MARK: Play
+
+    func play() {
+        guard let length = path?.length else { return }
+        isPlaying = true
+        player = Task {
+            let start = ContinuousClock.now, whole = Duration.seconds(9)
+            while !Task.isCancelled {
+                let t = (ContinuousClock.now - start) / whole
+                guard t < 1 else { break }
+                cursor = t * length
+                try? await Task.sleep(for: .milliseconds(16))
+            }
+            if !Task.isCancelled { stop() }
+        }
+    }
+
+    func stop() {
+        player?.cancel()
+        isPlaying = false
+        cursor = nil
+    }
+
+    // MARK: Working it out
+
+    /// Plans off the main thread. While one plan is being worked out only the newest of the
+    /// others waits, so a drag never falls behind.
+    private func update() {
+        guard let plan, let ground else {
+            (mission, planned, paths, problem) = (nil, nil, [], nil)
+            return
+        }
+        wanted = (plan, ground)
+        guard !isPlanning else { return }
+        isPlanning = true
+        Task {
+            while let (plan, ground) = wanted {
+                wanted = nil
+                let result = await Task.detached(priority: .userInitiated) { () -> Result<(Mission, [FlightPath]), PlanError> in
+                    do throws(PlanError) {
+                        let mission = try Planner.mission(for: plan, over: ground)
+                        return .success((mission, mission.flights.compactMap { FlightPath($0, plan: plan, ground: ground) }))
+                    } catch { return .failure(error) }
+                }.value
+                guard self.ground != nil else { break }  // The ground went away while this was worked out.
+                switch result {
+                case .success(let (mission, paths)):
+                    (self.mission, self.paths, planned, problem) = (mission, paths, plan, nil)
+                    flight = min(flight, max(0, mission.flights.count - 1))
+                case .failure(let error):
+                    (mission, paths, planned, problem) = (nil, [], nil, error.localizedDescription)
+                }
+            }
+            isPlanning = false
+        }
+    }
+
+    func loadGroundIfNeeded() {
+        guard let plan else { return }
+        let places = [plan.takeOff] + plan.route.places
+        // LiDAR is worth asking for again whenever the site changes: it may cover the new one.
+        if let ground, places == loadedPlaces || ground.source == .lidar5m && places.allSatisfy({ ground.reaches(200, around: $0) }) {
+            loading?.cancel()
+            isLoadingGround = false
+            groundFailed = false
+            return
+        }
+        loading?.cancel()
+        isLoadingGround = true
+        groundFailed = false
+        loading = Task {
+            do {
+                let grid = try await Elevation.grid(takeOff: plan.takeOff, places: plan.route.places)
+                guard !Task.isCancelled else { return }
+                ground = grid
+                loadedPlaces = places
+                isLoadingGround = false
+                update()
+            } catch {
+                guard !Task.isCancelled else { return }
+                isLoadingGround = false
+                groundFailed = true
+                (ground, loadedPlaces) = (nil, [])
+                update()
+                problem = error.localizedDescription
+            }
+        }
+    }
+
+    private static func square(_ half: Double, in frame: LocalFrame) -> [Coordinate] {
+        [(-1, -1), (1, -1), (1, 1), (-1, 1)].map { frame.coordinate(Point($0.0 * half, $0.1 * half)) }
+    }
+
+    /// Somewhere to start mapping when the plan has no area yet.
+    private static func area(around plan: FlightPlan) -> [Coordinate] {
+        let frame = LocalFrame(origin: plan.takeOff), points = plan.route.places.map(frame.point)
+        guard let left = points.map(\.x).min(), let right = points.map(\.x).max(),
+              let bottom = points.map(\.y).min(), let top = points.map(\.y).max() else { return square(60, in: frame) }
+        let middle = frame.coordinate(Point((left + right) / 2, (bottom + top) / 2))
+        return square(max(right - left, top - bottom, 60) / 2, in: LocalFrame(origin: middle))
+    }
+}
+
+extension FlightPlan {
+    /// How many corners or stops there are to select.
+    var handleCount: Int {
+        switch route {
+        case .survey(let survey): survey.area.count
+        case .points(let route): route.stops.count
+        case .orbit: 0
+        }
+    }
+}
+
+private extension ElevationGrid {
+    /// Whether there are heights this many metres out in every direction from a place.
+    func reaches(_ metres: Double, around place: Coordinate) -> Bool {
+        let frame = LocalFrame(origin: place)
+        return [(-1.0, -1.0), (1, -1), (1, 1), (-1, 1)].allSatisfy {
+            ground(at: frame.coordinate(Point($0.0 * metres, $0.1 * metres))) != nil
+        }
+    }
+}

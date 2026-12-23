@@ -1,0 +1,414 @@
+import FlightCore
+import MapKit
+import SwiftUI
+
+/// What the map shows, and where to move it.
+@MainActor @Observable
+final class MapCamera {
+    struct Target: Equatable {
+        let id = UUID()
+        let rect: MKMapRect
+
+        static func == (a: Target, b: Target) -> Bool { a.id == b.id }
+    }
+
+    fileprivate(set) var centre = CLLocationCoordinate2D(latitude: -27, longitude: 133)
+    /// Metres across the map.
+    fileprivate(set) var width = Double.infinity
+    fileprivate(set) var target: Target?
+
+    func go(to rect: MKMapRect) { target = Target(rect: rect) }
+}
+
+/// The site from above. Corners, stops and the take-off point can all be dragged.
+struct FlightMap: View {
+    let editor: PlanEditor
+    let camera: MapCamera
+
+    var body: some View {
+        MapCanvas(editor: editor, camera: camera, ground: editor.ground, target: camera.target, scene: MapScene(
+            plan: editor.plan, paths: editor.paths, flight: editor.flight, selection: editor.selection, cursor: editor.cursor))
+    }
+}
+
+private struct MapScene {
+    var plan: FlightPlan?
+    var paths: [FlightPath] = []
+    var flight = 0
+    var selection: Int?
+    var cursor: Double?
+
+    var path: FlightPath? { paths.isEmpty ? nil : paths[min(flight, paths.count - 1)] }
+}
+
+private struct MapCanvas: NSViewRepresentable {
+    let editor: PlanEditor
+    let camera: MapCamera
+    let ground: ElevationGrid?
+    let target: MapCamera.Target?
+    let scene: MapScene
+
+    func makeCoordinator() -> MapCoordinator { MapCoordinator(editor: editor, camera: camera) }
+    func makeNSView(context: Context) -> NSView { context.coordinator.container }
+    func updateNSView(_ view: NSView, context: Context) { context.coordinator.show(scene, ground: ground, target: target) }
+}
+
+@MainActor
+private final class MapCoordinator: NSObject, MKMapViewDelegate {
+    let container = MapContainer()
+    private let map = MKMapView()
+    private let handles: HandlesView
+    private let editor: PlanEditor
+    private let camera: MapCamera
+    private var hasShownPlan = false
+    private var shownTarget: MapCamera.Target?
+    /// Somewhere to go once the map has a size.
+    private var destination: MKMapRect?
+    private var shownGround: [Double]?
+    private var contours: ContourOverlay?
+    private var drawingContours: Task<Void, Never>?
+
+    init(editor: PlanEditor, camera: MapCamera) {
+        self.editor = editor
+        self.camera = camera
+        handles = HandlesView(editor: editor, map: map)
+        super.init()
+        let style = MKHybridMapConfiguration(elevationStyle: .flat)
+        style.pointOfInterestFilter = .excludingAll
+        map.preferredConfiguration = style
+        map.isRotateEnabled = false
+        map.isPitchEnabled = false
+        map.showsScale = true
+        map.showsZoomControls = true
+        map.delegate = self
+        map.addGestureRecognizer(NSClickGestureRecognizer(target: self, action: #selector(clicked)))
+        for view in [map, handles] {
+            view.frame = container.bounds
+            view.autoresizingMask = [.width, .height]
+            container.addSubview(view)
+        }
+        container.onLayout = { [weak self] in self?.goIfPossible(animated: false) }
+        destination = MKMapRect(around: [
+            CLLocationCoordinate2D(latitude: -10, longitude: 112), CLLocationCoordinate2D(latitude: -44, longitude: 154),
+        ])
+    }
+
+    func show(_ scene: MapScene, ground: ElevationGrid?, target: MapCamera.Target?) {
+        handles.scene = scene
+        if let plan = scene.plan, !hasShownPlan {
+            hasShownPlan = true
+            destination = MKMapRect(around: ([plan.takeOff] + plan.route.places).map(CLLocationCoordinate2D.init))
+        } else if let target, target != shownTarget {
+            destination = target.rect
+        }
+        shownTarget = target
+        goIfPossible(animated: true)
+        showContours(of: ground)
+    }
+
+    private func goIfPossible(animated: Bool) {
+        guard let destination, container.bounds.width > 160, container.bounds.height > 160 else { return }
+        self.destination = nil
+        map.setVisibleMapRect(destination, edgePadding: NSEdgeInsets(top: 60, left: 60, bottom: 60, right: 60),
+                              animated: animated && container.window != nil)
+    }
+
+    private func showContours(of ground: ElevationGrid?) {
+        let new = ground.map { [$0.west, $0.north, Double($0.columns), Double($0.rows), $0.source.margin] }
+        guard new != shownGround else { return }
+        shownGround = new
+        drawingContours?.cancel()
+        guard let ground else {
+            replaceContours(with: nil)
+            return
+        }
+        drawingContours = Task {
+            let lines = await Task.detached(priority: .utility) { Contours(ground) }.value
+            guard !Task.isCancelled else { return }
+            replaceContours(with: ContourOverlay(lines))
+        }
+    }
+
+    private func replaceContours(with new: ContourOverlay?) {
+        if let contours { map.removeOverlay(contours) }
+        contours = new
+        if let new { map.addOverlay(new, level: .aboveRoads) }
+    }
+
+    @objc private func clicked(_ recogniser: NSClickGestureRecognizer) {
+        handles.clickedMap(at: recogniser.location(in: handles))
+    }
+
+    func mapViewDidChangeVisibleRegion(_ mapView: MKMapView) {
+        handles.needsDisplay = true
+        let rect = mapView.visibleMapRect, centre = mapView.centerCoordinate
+        // The map can move while SwiftUI is updating, when nothing it watches may change.
+        Task {
+            camera.centre = centre
+            camera.width = rect.width / MKMapPointsPerMeterAtLatitude(centre.latitude)
+        }
+    }
+
+    func mapView(_ mapView: MKMapView, rendererFor overlay: any MKOverlay) -> MKOverlayRenderer {
+        guard let contours = overlay as? ContourOverlay else { return MKOverlayRenderer(overlay: overlay) }
+        return ContourRenderer(contours)
+    }
+}
+
+private final class MapContainer: NSView {
+    var onLayout: () -> Void = {}
+
+    override func layout() {
+        super.layout()
+        onLayout()
+    }
+}
+
+/// Draws the plan over the map and takes the pointer only where there is something to drag,
+/// so everywhere else the map still pans and zooms.
+private final class HandlesView: NSView {
+    var scene = MapScene() { didSet { needsDisplay = true } }
+    private let editor: PlanEditor
+    private let map: MKMapView
+    private var drag: (handle: PlanEditor.Handle, moved: Bool)?
+
+    init(editor: PlanEditor, map: MKMapView) {
+        self.editor = editor
+        self.map = map
+        super.init(frame: .zero)
+        clipsToBounds = true
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self))
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+        setAccessibilityLabel("Site map")
+    }
+
+    @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
+
+    override var isFlipped: Bool { true }
+    override var acceptsFirstResponder: Bool { true }
+
+    // MARK: Where things are
+
+    /// The map is never turned or tilted, so one scale and offset place everything on it.
+    private struct Projection {
+        let origin: MKMapPoint
+        let offset: CGPoint
+        let scale: Double
+
+        func point(_ p: MKMapPoint) -> CGPoint {
+            CGPoint(x: offset.x + (p.x - origin.x) * scale, y: offset.y + (p.y - origin.y) * scale)
+        }
+        func coordinate(_ p: CGPoint) -> Coordinate? {
+            let place = MKMapPoint(x: origin.x + (p.x - offset.x) / scale, y: origin.y + (p.y - offset.y) / scale).coordinate
+            return try? Coordinate(latitude: place.latitude, longitude: place.longitude)
+        }
+    }
+
+    private var projection: Projection? {
+        let rect = map.visibleMapRect
+        guard bounds.width > 0, rect.width > 0 else { return nil }
+        let first = MKMapPoint(x: rect.minX, y: rect.minY), last = MKMapPoint(x: rect.maxX, y: rect.maxY)
+        let from = map.convert(first.coordinate, toPointTo: self), to = map.convert(last.coordinate, toPointTo: self)
+        guard to.x > from.x else { return nil }
+        return Projection(origin: first, offset: from, scale: (to.x - from.x) / (last.x - first.x))
+    }
+
+    private func places(_ projection: Projection) -> [(handle: PlanEditor.Handle, point: CGPoint)] {
+        guard let plan = scene.plan else { return [] }
+        var places: [(PlanEditor.Handle, CGPoint)] = [(.takeOff, projection.point(MKMapPoint(plan.takeOff)))]
+        switch plan.route {
+        case .survey(let survey):
+            let corners = survey.area.map { projection.point(MKMapPoint($0)) }
+            for (index, corner) in corners.enumerated() {
+                places.append((.corner(index), corner))
+                let next = corners[(index + 1) % corners.count]
+                // Too short a side has no room for a handle between its corners.
+                if hypot(next.x - corner.x, next.y - corner.y) > 70 {
+                    places.append((.side(index), CGPoint(x: (corner.x + next.x) / 2, y: (corner.y + next.y) / 2)))
+                }
+            }
+        case .points(let route):
+            places += route.stops.enumerated().map { (.stop($0.offset), projection.point(MKMapPoint($0.element.place))) }
+        case .orbit: break
+        }
+        return places
+    }
+
+    private func handle(at point: CGPoint) -> PlanEditor.Handle? {
+        guard let projection else { return nil }
+        let near = places(projection).map { (handle: $0.handle, distance: hypot($0.point.x - point.x, $0.point.y - point.y)) }
+            .min { $0.distance < $1.distance }
+        return near.flatMap { $0.distance < 13 ? $0.handle : nil }
+    }
+
+    /// Metres along the shown flight where its line passes under a point.
+    private func along(at point: CGPoint) -> Double? {
+        guard let projection, let path = scene.path else { return nil }
+        var best = (distance: 10.0, along: Double?.none)
+        for sample in path.samples {
+            let here = projection.point(sample.place), distance = hypot(here.x - point.x, here.y - point.y)
+            if distance < best.distance { best = (distance, sample.along) }
+        }
+        return best.along
+    }
+
+    // MARK: Pointer
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        drag != nil || handle(at: convert(point, from: superview)) != nil ? self : nil
+    }
+
+    override func scrollWheel(with event: NSEvent) { map.scrollWheel(with: event) }
+    override func magnify(with event: NSEvent) { map.magnify(with: event) }
+
+    override func mouseDown(with event: NSEvent) {
+        guard let handle = handle(at: convert(event.locationInWindow, from: nil)) else { return }
+        window?.makeFirstResponder(self)
+        editor.stop()
+        drag = (handle, false)
+        switch handle {
+        case .corner(let index), .stop(let index): editor.selection = index
+        case .takeOff, .side: break
+        }
+        NSCursor.closedHand.set()
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let current = drag, let place = projection?.coordinate(convert(event.locationInWindow, from: nil)) else { return }
+        drag = (editor.move(current.handle, to: place), true)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        if drag?.moved == true { editor.commit() }
+        drag = nil
+        mouseMoved(with: event)
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        guard drag == nil else { return }
+        let point = convert(event.locationInWindow, from: nil), isOverHandle = handle(at: point) != nil
+        if isOverHandle { NSCursor.openHand.set() } else if editor.mode == .points { NSCursor.crosshair.set() } else { NSCursor.arrow.set() }
+        if !editor.isPlaying { editor.cursor = isOverHandle ? nil : along(at: point) }
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        guard drag == nil else { return }
+        NSCursor.arrow.set()
+        if !editor.isPlaying { editor.cursor = nil }
+    }
+
+    func clickedMap(at point: CGPoint) {
+        window?.makeFirstResponder(self)
+        guard editor.mode == .points, let place = projection?.coordinate(point) else { return }
+        editor.addStop(at: place, along: along(at: point))
+    }
+
+    override func keyDown(with event: NSEvent) {
+        let step = event.modifierFlags.contains(.shift) ? 10.0 : 1
+        switch event.specialKey {
+        case .leftArrow: editor.nudgeSelection(east: -step, north: 0)
+        case .rightArrow: editor.nudgeSelection(east: step, north: 0)
+        case .upArrow: editor.nudgeSelection(east: 0, north: step)
+        case .downArrow: editor.nudgeSelection(east: 0, north: -step)
+        case .delete, .backspace, .deleteForward: editor.removeSelection()
+        default: super.keyDown(with: event)
+        }
+    }
+
+    // MARK: Drawing
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard let context = NSGraphicsContext.current?.cgContext, let projection, let plan = scene.plan else { return }
+        context.setLineJoin(.round)
+        context.setLineCap(.round)
+        let accent = NSColor.controlAccentColor, casing = NSColor.black.withAlphaComponent(0.35)
+
+        func stroke(_ line: CGPath, _ colour: NSColor, _ width: Double) {
+            context.addPath(line)
+            context.setStrokeColor(colour.cgColor)
+            context.setLineWidth(width)
+            context.strokePath()
+        }
+        func dot(_ centre: CGPoint, _ radius: Double, _ fill: NSColor, _ ring: NSColor, width: Double = 1.5) {
+            let circle = CGRect(x: centre.x - radius, y: centre.y - radius, width: radius * 2, height: radius * 2)
+            context.setFillColor(fill.cgColor)
+            context.fillEllipse(in: circle)
+            context.setStrokeColor(ring.cgColor)
+            context.setLineWidth(width)
+            context.strokeEllipse(in: circle)
+        }
+
+        for (index, path) in scene.paths.enumerated() where index != min(scene.flight, scene.paths.count - 1) {
+            let line = CGMutablePath()
+            line.addLines(between: path.samples.map { projection.point($0.place) })
+            stroke(line, .white.withAlphaComponent(0.45), 1)
+        }
+        if case .survey(let survey) = plan.route {
+            let outline = CGMutablePath()
+            outline.addLines(between: survey.area.map { projection.point(MKMapPoint($0)) })
+            outline.closeSubpath()
+            stroke(outline, casing, 4)
+            stroke(outline, .white, 2)
+        }
+        if let path = scene.path {
+            let whole = CGMutablePath(), outside = CGMutablePath()
+            let points = path.samples.map { projection.point($0.place) }
+            whole.addLines(between: points)
+            for i in path.samples.indices.dropFirst() where path.samples[i].isOutside || path.samples[i - 1].isOutside {
+                outside.move(to: points[i - 1])
+                outside.addLine(to: points[i])
+            }
+            stroke(whole, casing, 4)
+            stroke(whole, accent, 2)
+            stroke(outside, .systemRed, 2.5)
+            for mark in path.marks {
+                switch mark.kind {
+                case .photo: dot(projection.point(mark.place), 1.5, .white, accent, width: 1)
+                case .added: dot(projection.point(mark.place), 2.5, .white, accent)
+                case .stop: break
+                }
+            }
+        }
+
+        for (handle, point) in places(projection) {
+            switch handle {
+            case .takeOff:
+                dot(point, 6.5, .black, .white, width: 2)
+                draw("Take-off", at: CGPoint(x: point.x + 12, y: point.y), size: 12, .white, centred: false)
+            case .corner(let index):
+                let isSelected = index == scene.selection
+                dot(point, 5.5, isSelected ? accent : .white, isSelected ? .white : .black.withAlphaComponent(0.6))
+            case .side:
+                dot(point, 3, .white.withAlphaComponent(0.7), casing, width: 1)
+            case .stop(let index):
+                let isSelected = index == scene.selection
+                dot(point, 10, isSelected ? accent : .white, isSelected ? .white : accent, width: 2)
+                draw("\(index + 1)", at: point, size: 11, isSelected ? .white : .black, centred: true)
+            }
+        }
+        if let cursor = scene.cursor, let path = scene.path {
+            dot(projection.point(path.sample(at: cursor).place), 5.5, accent, .white, width: 2)
+        }
+    }
+
+    private func draw(_ text: String, at point: CGPoint, size: Double, _ colour: NSColor, centred: Bool) {
+        var attributes: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: size), .foregroundColor: colour]
+        if !centred {
+            // Keeps the label readable over bright ground.
+            let shadow = NSShadow()
+            shadow.shadowColor = .black.withAlphaComponent(0.8)
+            shadow.shadowBlurRadius = 3
+            attributes[.shadow] = shadow
+        }
+        let label = NSAttributedString(string: text, attributes: attributes), box = label.size()
+        label.draw(at: CGPoint(x: centred ? point.x - box.width / 2 : point.x, y: point.y - box.height / 2))
+    }
+}
+
+extension MKMapRect {
+    init(around places: [CLLocationCoordinate2D]) {
+        self = places.map { MKMapRect(origin: MKMapPoint($0), size: MKMapSize(width: 0, height: 0)) }
+            .reduce(.null) { $0.union($1) }
+    }
+}
