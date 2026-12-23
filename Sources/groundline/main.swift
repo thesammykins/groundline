@@ -1,0 +1,62 @@
+import FlightCore
+import Foundation
+
+let usage = """
+    groundline plan <plan.json> [folder]     Work a plan out over the ground and write one KMZ per flight
+    groundline controller                    List the missions on a plugged-in DJI RC
+    groundline send <plan.json> <flight> <mission-id>
+                                             Replace a mission on the controller with a flight
+    """
+
+func load(_ path: String) async throws -> (FlightPlan, Mission) {
+    let plan = try JSONDecoder().decode(FlightPlan.self, from: Data(contentsOf: URL(filePath: path)))
+    let grid = try await Elevation.grid(takeOff: plan.takeOff, places: plan.route.places)
+    return (plan, try Planner.mission(for: plan, over: grid))
+}
+
+func controller() throws -> Controller {
+    try Controller(USBTransport(), backups: URL.applicationSupportDirectory.appending(path: "Groundline/Backups"))
+}
+
+func m(_ value: Double) -> String { "\(Int(value.rounded())) m" }
+
+do {
+    let arguments = Array(CommandLine.arguments.dropFirst())
+    switch arguments.first {
+    case "plan" where arguments.count >= 2:
+        let (plan, mission) = try await load(arguments[1])
+        print("\(plan.name): \(mission.flights.count) flight\(mission.flights.count == 1 ? "" : "s"), ground from \(mission.elevation)")
+        if let bearing = mission.bearing { print("lines on \(Int(bearing.rounded()))°") }
+        if let pixel = mission.pixel { print(String(format: "%.1f cm per pixel", pixel * 100)) }
+        for (index, flight) in mission.flights.enumerated() {
+            let c = flight.check
+            print("""
+                flight \(index + 1): \(flight.waypoints.count) points, \(c.photos) photos, \(m(c.distance)), \(Int(c.minutes.rounded(.up))) min
+                  above ground \(m(c.lowestAboveGround)) to \(m(c.highestAboveGround)), above take-off up to \(m(c.highestAboveTakeOff))
+                  set in DJI Fly: max altitude \(m(c.highestAboveTakeOff + 10)), return height \(m(c.returnHeight)) (up to \(m(c.returnAboveGround)) above ground)
+                """)
+            for issue in c.blocking { print("  blocked: \(issue.message)") }
+            if arguments.count >= 3 {
+                let folder = URL(filePath: arguments[2])
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                try MissionFile(flight).data.write(to: folder.appending(path: "flight-\(index + 1).kmz"))
+            }
+        }
+    case "controller":
+        for slot in try controller().slots() {
+            print(slot.id, slot.saved.map { $0.formatted(date: .abbreviated, time: .shortened) } ?? "no date", "\(slot.waypoints) points")
+        }
+    case "send" where arguments.count == 4:
+        let (_, mission) = try await load(arguments[1])
+        guard let number = Int(arguments[2]), mission.flights.indices.contains(number - 1) else {
+            throw PlanError.invalid("There is no flight \(arguments[2])")
+        }
+        let backup = try controller().replace(arguments[3], with: mission.flights[number - 1])
+        print("Sent and checked. The mission it replaced is at \(backup.path(percentEncoded: false))")
+    default:
+        print(usage)
+    }
+} catch {
+    FileHandle.standardError.write(Data("\(error.localizedDescription)\n".utf8))
+    exit(1)
+}
