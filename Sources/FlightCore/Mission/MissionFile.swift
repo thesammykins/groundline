@@ -98,7 +98,7 @@ public struct MissionFile: Sendable {
         func group(from start: Int, to end: Int, _ function: String, _ parameters: [(String, String)]) -> String {
             groupID += 1
             actionID += 1
-            let lines = parameters.map { "              <wpml:\($0.0)>\($0.1)</wpml:\($0.0)>" }.joined(separator: "\n")
+            let lines = parameters.map { "                  <wpml:\($0.0)>\($0.1)</wpml:\($0.0)>" }.joined(separator: "\n")
             return """
                     <wpml:actionGroup>
                       <wpml:actionGroupId>\(groupID)</wpml:actionGroupId>
@@ -112,7 +112,7 @@ public struct MissionFile: Sendable {
                         <wpml:actionId>\(actionID)</wpml:actionId>
                         <wpml:actionActuatorFunc>\(function)</wpml:actionActuatorFunc>
                         <wpml:actionActuatorFuncParam>
-                \(lines.split(separator: "\n").map { "          " + $0.trimmingCharacters(in: .whitespaces) }.joined(separator: "\n"))
+                \(lines)
                         </wpml:actionActuatorFuncParam>
                       </wpml:action>
                     </wpml:actionGroup>
