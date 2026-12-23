@@ -30,12 +30,14 @@ struct SurveyLines {
                               site: Site) -> [[Station]] {
         // Turn the area so the lines run along +y, and step across it in x.
         let turned = area.map { $0.rotated(clockwise: -bearing) }
-        let left = turned.map(\.x).min()! + 0.01, right = turned.map(\.x).max()! - 0.01
+        // One line runs outside each side, so the edges are seen from both directions.
+        let flat = 2 * camera.across * survey.height * (1 - survey.sideOverlap)
+        let right = turned.map(\.x).max()! + flat
         let across = Point(1, 0).rotated(clockwise: bearing)
         var lines: [[Station]] = []
-        var x = left
+        var x = turned.map(\.x).min()! - flat
         while true {
-            let spans = Self.spans(of: turned, at: x)
+            let spans = Self.spans(of: turned, near: x, within: flat)
             for span in spans {
                 let forward = lines.count.isMultiple(of: 2)
                 var line = photos(on: span, x: x, forward: forward, survey, bearing: bearing, tilt: tilt, camera: camera, site: site)
@@ -55,7 +57,7 @@ struct SurveyLines {
                 }
             }
             gaps.sort()
-            let gap = gaps.isEmpty ? 2 * camera.across * survey.height * (1 - survey.sideOverlap) : gaps[gaps.count / 10]
+            let gap = gaps.isEmpty ? flat : gaps[gaps.count / 10]
             x = min(x + gap, right)
         }
     }
@@ -107,6 +109,21 @@ struct SurveyLines {
         let edges = area.indices.map { area[$0].bearing(to: area[($0 + 1) % area.count]).truncatingRemainder(dividingBy: 180) }
         let candidates = edges + stride(from: 0.0, to: 180, by: 15)
         return candidates.min { seconds($0) < seconds($1) }!
+    }
+
+    /// The stretches of the polygon a line at `x` is responsible for: everything within
+    /// `reach` of it, so slanted edges and corners get photos too.
+    private static func spans(of polygon: [Point], near x: Double, within reach: Double) -> [ClosedRange<Double>] {
+        let low = polygon.map(\.x).min()! + 0.01, high = polygon.map(\.x).max()! - 0.01
+        let corners = polygon.map(\.x).filter { abs($0 - x) < reach }.flatMap { [$0 - 0.01, $0 + 0.01] }
+        let places = ([x - reach, x, x + reach] + corners).map { min(max($0, low), high) }
+        var merged: [ClosedRange<Double>] = []
+        for span in places.flatMap({ spans(of: polygon, at: $0) }).sorted(by: { $0.lowerBound < $1.lowerBound }) {
+            if let last = merged.last, span.lowerBound <= last.upperBound {
+                merged[merged.count - 1] = last.lowerBound...max(last.upperBound, span.upperBound)
+            } else { merged.append(span) }
+        }
+        return merged
     }
 
     /// Where a line at `x` is inside the polygon.
