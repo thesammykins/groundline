@@ -16,7 +16,7 @@ struct PlanSettings: View {
                         switch plan.route {
                         case .survey(let survey): settings(survey)
                         case .points(let route): settings(route)
-                        case .orbit: EmptyView()
+                        case .orbit(let orbit): settings(orbit)
                         }
                         limits(plan.limits)
                     }
@@ -38,23 +38,24 @@ struct PlanSettings: View {
 
     @ViewBuilder private func drone(_ plan: FlightPlan) -> some View {
         menu("Drone", selection: plan.aircraftID, from: Aircraft.all.map { ($0.id, $0.name) }) { id in
-            editor.change { plan in
-                plan.aircraftID = id
-                let modes = Aircraft.all.first { $0.id == id }?.photoModes ?? []
-                if !modes.contains(where: { $0.megapixels == plan.megapixels }), let first = modes.first { plan.megapixels = first.megapixels }
-            }
+            editor.setAircraft(id)
             lastAircraftID = id
         }
         if spacesPhotos(plan.route), let aircraft = Aircraft.all.first(where: { $0.id == plan.aircraftID }) {
-            menu("Photos", selection: plan.megapixels, from: aircraft.photoModes.map { ($0.megapixels, "\($0.megapixels) MP") }) { size in
+            menu("Photos", selection: plan.megapixels, from: aircraft.wide.photoModes.map { ($0.megapixels, "\($0.megapixels) MP") }) { size in
                 editor.change { $0.megapixels = size }
             }
         }
     }
 
-    /// Photo size only matters when the planner decides how far apart photos are.
+    /// Photo size only matters when the planner decides how far apart photos are. An orbit's
+    /// detail and spacing are set directly.
     private func spacesPhotos(_ route: Route) -> Bool {
-        if case .points(let route) = route { route.overlap != nil } else { true }
+        switch route {
+        case .survey: true
+        case .points(let route): route.overlap != nil
+        case .orbit: false
+        }
     }
 
     @ViewBuilder private func settings(_ survey: Survey) -> some View {
@@ -81,7 +82,7 @@ struct PlanSettings: View {
             }
             let height = editor.stopHeight(index) ?? editor.heights.lowerBound
             slider("Above ground", metres(height), height, in: editor.heights) { editor.setStopHeight(index, $0) }
-            slider("Camera tilt", "\(Int(route.stops[index].tilt))°".replacing("-", with: "−"), route.stops[index].tilt, in: -90...0, step: 5) { tilt in
+            slider("Camera tilt", degrees(route.stops[index].tilt), route.stops[index].tilt, in: -90...0, step: 5) { tilt in
                 editor.changePoints { $0.stops[index].tilt = tilt }
             }
         }
@@ -89,6 +90,40 @@ struct PlanSettings: View {
         toggle("Photos Between Points", route.overlap != nil) { isOn in editor.changePoints { $0.overlap = isOn ? 0.8 : nil } }
         if let overlap = route.overlap {
             slider("Overlap", percent(overlap), overlap, in: 0.6...0.9, step: 0.05) { overlap in editor.changePoints { $0.overlap = overlap } }
+        }
+    }
+
+    @ViewBuilder private func settings(_ orbit: Orbit) -> some View {
+        let lenses = Aircraft.all.first { $0.id == editor.plan?.aircraftID }?.lenses ?? []
+        if lenses.count > 1 {
+            choice("Lens", selection: orbit.lens, from: lenses.map { ($0.id, "\($0.id) mm") }) { lens in editor.changeOrbit { $0.lens = lens } }
+        }
+        choice("Take", selection: orbit.capture, from: [(.photos, "Photos"), (.timed, "Timed"), (.video, "Video")]) { capture in
+            editor.changeOrbit { $0.capture = capture }
+        }
+        let details = editor.details, detail = min(max(orbit.detail, details.lowerBound), details.upperBound)
+        slider("Detail", perPixel(detail), detail, in: details, step: 0.0001) { detail in editor.changeOrbit { $0.detail = detail } }
+        if orbit.capture != .video {
+            let choices = [36, 40, 45, 60, 72]  // Every 10° to every 5°.
+            let index = choices.indices.min { abs(choices[$0] - orbit.photosPerRing) < abs(choices[$1] - orbit.photosPerRing) } ?? 0
+            slider("A photo every", "\((360 / Double(orbit.photosPerRing)).formatted(.number.precision(.fractionLength(0))))°", Double(index),
+                   in: 0...Double(choices.count - 1)) { index in editor.changeOrbit { $0.photosPerRing = choices[Int(index)] } }
+        }
+        if let index = editor.selection, editor.rings.indices.contains(index) {
+            let ring = editor.rings[index]
+            HStack(spacing: 12) {
+                Text("Ring \(index + 1)")
+                Spacer()
+                Button("Remove") { editor.removeSelection() }.disabled(!editor.canRemoveSelection)
+                Button("Add Ring") { editor.addRing() }.disabled(orbit.rings.count > 6)
+            }
+            .buttonStyle(.borderless)
+            slider("Camera tilt", degrees(ring.tilt), ring.tilt.rounded(), in: -85 ... -5) { editor.setTilt($0, ofRing: index) }
+            VStack(spacing: 4) {
+                row("Distance", metres(ring.distance))
+                row(orbit.capture == .video ? "Frame covers" : "Photo covers", "\(Int(ring.coversAcross.rounded())) × \(metres(ring.coversAlong))")
+                row("Speed", "\(ring.speed.formatted(.number.precision(.fractionLength(1)))) m/s")
+            }
         }
     }
 
@@ -110,11 +145,12 @@ struct PlanSettings: View {
             let low = checks.map(\.lowestAboveGround).min() ?? 0, high = checks.map(\.highestAboveGround).max() ?? 0
             VStack(spacing: 4) {
                 if let pixel = mission.pixel {
-                    row("Detail", "\((pixel * 100).formatted(.number.precision(.fractionLength(1)))) cm per pixel")
+                    row("Detail", perPixel(pixel))
                 }
-                row("Photos", "\(checks.reduce(0) { $0 + $1.photos })")
+                if mission.camera.capture != .video { row("Photos", "\(mission.flights.reduce(0) { $0 + ($1.photos ?? 0) })") }
                 if mission.flights.count > 1 {
-                    row("Flights", "\(mission.flights.count), one battery each")
+                    let minutes = Int(checks.reduce(0) { $0 + $1.minutes }.rounded(.up))
+                    row("Flights", "\(mission.flights.count), " + (editor.mode == .orbit ? "\(minutes) min in all" : "one battery each"))
                 } else {
                     row("Time", "\(Int(first.minutes.rounded(.up))) min")
                 }
@@ -136,6 +172,8 @@ struct PlanSettings: View {
             if let index = blocked.first, let issue = mission.flights[index].check.blocking.first {
                 warning(mission.flights.count > 1 ? "Flight \(index + 1): \(issue.summary)" : issue.summary)
                 if blocked.count > 1 { warning("\(blocked.count) flights are blocked.") }
+            } else if let low = mission.lowRings(under: plan.limits.clearance) {
+                Text(low).fixedSize(horizontal: false, vertical: true)
             }
         }
     }
@@ -155,6 +193,8 @@ struct PlanSettings: View {
         .lineLimit(1)
     }
 
+    private func degrees(_ value: Double) -> String { "\(Int(value.rounded()))°".replacing("-", with: "−") }
+    private func perPixel(_ value: Double) -> String { "\((value * 100).formatted(.number.precision(.fractionLength(1)))) cm per pixel" }
     private func percent(_ value: Double) -> String { value.formatted(.percent.precision(.fractionLength(0))) }
 
     private func menu<Value: Hashable>(_ name: String, selection: Value, from options: [(Value, String)],
@@ -168,6 +208,15 @@ struct PlanSettings: View {
             .labelsHidden()
             .fixedSize()
         }
+    }
+
+    private func choice<Value: Hashable>(_ name: String, selection: Value, from options: [(Value, String)],
+                                         change: @escaping (Value) -> Void) -> some View {
+        Picker(name, selection: Binding(get: { selection }, set: { change($0); editor.commit() })) {
+            ForEach(options, id: \.0) { Text($0.1).tag($0.0) }
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
     }
 
     private func toggle(_ name: String, _ isOn: Bool, change: @escaping (Bool) -> Void) -> some View {
@@ -195,6 +244,17 @@ struct PlanSettings: View {
             }
             .labelsHidden()
         }
+    }
+}
+
+extension Mission {
+    /// Says which rings go under the clearance, where only the pilot can check for trees and wires.
+    func lowRings(under clearance: Double) -> String? {
+        let low = Set(flights.flatMap(\.waypoints).filter { $0.aboveGround < clearance }.compactMap(\.ring)).sorted().map { $0 + 1 }
+        guard let first = low.first, let last = low.last else { return nil }
+        let isRun = low.count > 2 && last - first == low.count - 1
+        let rings = isRun ? "Rings \(first) to \(last) fly" : low.count > 1 ? "Rings \(low.map(String.init).formatted(.list(type: .and))) fly" : "Ring \(first) flies"
+        return "\(rings) below \(metres(clearance)). The map has no trees or wires."
     }
 }
 

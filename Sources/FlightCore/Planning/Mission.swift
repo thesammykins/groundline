@@ -4,7 +4,8 @@ import Foundation
 public struct Mission: Sendable {
     public let flights: [Flight]
     public let elevation: ElevationSource
-    /// Ground covered by one pixel, in metres. Nil for orbits, where it varies with distance.
+    public let camera: CameraSettings
+    /// Ground covered by one pixel, in metres. Nil for orbits, whose rings each have their own.
     public let pixel: Double?
     /// Compass bearing the survey lines ended up on.
     public let bearing: Double?
@@ -26,10 +27,21 @@ public struct Mission: Sendable {
     }
 }
 
+/// What to set in DJI Fly by hand. No mission file seen so far holds any of it.
+public struct CameraSettings: Sendable {
+    public let lens: Lens
+    public let photo: PhotoMode
+    public let capture: Capture
+    /// The slowest that keeps photos sharp, as the 400 in 1/400 s. Nil when the drone stops for each one.
+    public let shutter: Int?
+}
+
 /// One battery: takes off, flies, comes back over the take-off point and lands.
 public struct Flight: Sendable {
     public let waypoints: [Waypoint]
     public let check: FlightCheck
+    /// Photos taken by the mission or by the camera's timer. Nil for video.
+    public let photos: Int?
 }
 
 public struct Waypoint: Sendable {
@@ -41,9 +53,18 @@ public struct Waypoint: Sendable {
     public let speed: Double
     public let tilt: Double
     public let facing: Facing
-    public let photo: Bool
+    public let action: CameraAction?
     /// Comes to rest here rather than flying through.
     public let stops: Bool
+    /// The orbit's ring this is part of.
+    public let ring: Int?
+}
+
+/// DJI Fly does one of these at a waypoint, never two.
+public enum CameraAction: Sendable {
+    case photo
+    case startVideo
+    case stopVideo
 }
 
 public enum FlightIssue: Error, Sendable, Equatable {
@@ -76,7 +97,7 @@ public enum FlightIssue: Error, Sendable, Equatable {
         case .aboveCeiling(let height, let limit, _):
             "Reaches \(m(height.rounded(.up))) above the ground. The most this ground data allows is \(m(limit))."
         case .belowClearance(let height, let limit, _):
-            "Drops to \(m(height.rounded(.down))) above the ground. Your clearance is \(m(limit))."
+            "Drops to \(m(height.rounded(.down))) above the ground. The least here is \(m(limit))."
         case .belowTakeOff(let height, _):
             "Drops to \(m(height.rounded(.down))) relative to take-off. DJI Fly needs at least 2 m, so take off from lower ground."
         case .beyondDJILimit(let height):

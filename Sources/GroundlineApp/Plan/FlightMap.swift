@@ -97,7 +97,7 @@ private final class MapCoordinator: NSObject, MKMapViewDelegate {
         handles.scene = scene
         if let plan = scene.plan, !hasShownPlan {
             hasShownPlan = true
-            destination = MKMapRect(around: ([plan.takeOff] + plan.route.places).map(CLLocationCoordinate2D.init))
+            destination = MKMapRect(around: ([plan.takeOff] + plan.places).map(CLLocationCoordinate2D.init))
         } else if let target, target != shownTarget {
             destination = target.rect
         }
@@ -230,9 +230,23 @@ private final class HandlesView: NSView {
             }
         case .points(let route):
             places += route.stops.enumerated().map { (.stop($0.offset), projection.point(MKMapPoint($0.element.place))) }
-        case .orbit: break
+        case .orbit(let orbit):
+            let outline = outline(of: orbit, projection)
+            places.append((.centre, CGPoint(x: outline.midX, y: outline.midY)))
+            // Zoomed out, the two would sit on top of each other.
+            if outline.width > 40 {
+                let out = outline.width / 2 * 0.5.squareRoot()
+                places.append((.edge, CGPoint(x: outline.midX + out, y: outline.midY + out)))
+            }
         }
         return places
+    }
+
+    /// The circle on the map around an orbit's subject.
+    private func outline(of orbit: Orbit, _ projection: Projection) -> CGRect {
+        let centre = projection.point(MKMapPoint(orbit.centre))
+        let edge = projection.point(MKMapPoint(LocalFrame(origin: orbit.centre).coordinate(Point(orbit.size, 0))))
+        return CGRect(x: centre.x, y: centre.y, width: 0, height: 0).insetBy(dx: centre.x - edge.x, dy: centre.x - edge.x)
     }
 
     private func handle(at point: CGPoint) -> PlanEditor.Handle? {
@@ -269,7 +283,7 @@ private final class HandlesView: NSView {
         drag = (handle, false)
         switch handle {
         case .corner(let index), .stop(let index): editor.selection = index
-        case .takeOff, .side: break
+        case .takeOff, .side, .centre, .edge: break
         }
         NSCursor.closedHand.set()
     }
@@ -289,7 +303,8 @@ private final class HandlesView: NSView {
         guard drag == nil else { return }
         let point = convert(event.locationInWindow, from: nil), isOverHandle = handle(at: point) != nil
         if isOverHandle { NSCursor.openHand.set() } else if editor.mode == .points { NSCursor.crosshair.set() } else { NSCursor.arrow.set() }
-        if !editor.isPlaying { editor.cursor = isOverHandle ? nil : along(at: point) }
+        // An orbit has no profile to show the place in.
+        if !editor.isPlaying { editor.cursor = isOverHandle || editor.mode == .orbit ? nil : along(at: point) }
     }
 
     override func mouseExited(with event: NSEvent) {
@@ -322,7 +337,39 @@ private final class HandlesView: NSView {
         guard let context = NSGraphicsContext.current?.cgContext, let projection, let plan = scene.plan else { return }
         context.setLineJoin(.round)
         context.setLineCap(.round)
-        let accent = NSColor.controlAccentColor, casing = NSColor.black.withAlphaComponent(0.35)
+        let pen = Pen(context: context), accent = NSColor.controlAccentColor
+        if case .orbit(let orbit) = plan.route { drawRings(orbit, projection, pen) } else { drawFlight(plan, projection, pen) }
+
+        for (handle, point) in places(projection) {
+            switch handle {
+            case .takeOff:
+                pen.dot(point, 6.5, .black, .white, width: 2)
+                let isNearEdge = point.x > bounds.width - 70
+                draw("Take-off", at: CGPoint(x: point.x + (isNearEdge ? -60 : 12), y: point.y), size: 12, .white, centred: false)
+            case .corner(let index):
+                let isSelected = index == scene.selection
+                pen.dot(point, 5.5, isSelected ? accent : .white, isSelected ? .white : .black.withAlphaComponent(0.6))
+            case .side:
+                pen.dot(point, 3, .white.withAlphaComponent(0.7), Pen.casing, width: 1)
+            case .stop(let index):
+                let isSelected = index == scene.selection
+                pen.dot(point, 10, isSelected ? accent : .white, isSelected ? .white : accent, width: 2)
+                draw("\(index + 1)", at: point, size: 11, isSelected ? .white : .black, centred: true)
+            case .centre:
+                pen.dot(point, 7, .white, .black.withAlphaComponent(0.6))
+                pen.dot(point, 1.5, .black, .black)
+            case .edge:
+                pen.dot(point, 5.5, .white, .black.withAlphaComponent(0.6))
+            }
+        }
+        if let cursor = scene.cursor, let path = scene.path {
+            pen.dot(projection.point(path.sample(at: cursor).place), 5.5, accent, .white, width: 2)
+        }
+    }
+
+    private struct Pen {
+        static let casing = NSColor.black.withAlphaComponent(0.35)
+        let context: CGContext
 
         func stroke(_ line: CGPath, _ colour: NSColor, _ width: Double) {
             context.addPath(line)
@@ -338,57 +385,70 @@ private final class HandlesView: NSView {
             context.setLineWidth(width)
             context.strokeEllipse(in: circle)
         }
+    }
 
+    /// The shown flight over the others, and the area it covers.
+    private func drawFlight(_ plan: FlightPlan, _ projection: Projection, _ pen: Pen) {
+        let accent = NSColor.controlAccentColor
         for (index, path) in scene.paths.enumerated() where index != min(scene.flight, scene.paths.count - 1) {
             let line = CGMutablePath()
             line.addLines(between: path.samples.map { projection.point($0.place) })
-            stroke(line, .white.withAlphaComponent(0.45), 1)
+            pen.stroke(line, .white.withAlphaComponent(0.45), 1)
         }
         if case .survey(let survey) = plan.route {
             let outline = CGMutablePath()
             outline.addLines(between: survey.area.map { projection.point(MKMapPoint($0)) })
             outline.closeSubpath()
-            stroke(outline, casing, 4)
-            stroke(outline, .white, 2)
+            pen.stroke(outline, Pen.casing, 4)
+            pen.stroke(outline, .white, 2)
         }
-        if let path = scene.path {
-            let whole = CGMutablePath(), outside = CGMutablePath()
+        guard let path = scene.path else { return }
+        let whole = CGMutablePath(), outside = CGMutablePath()
+        let points = path.samples.map { projection.point($0.place) }
+        whole.addLines(between: points)
+        for i in path.samples.indices.dropFirst() where path.samples[i].isOutside || path.samples[i - 1].isOutside {
+            outside.addLines(between: [points[i - 1], points[i]])
+        }
+        pen.stroke(whole, Pen.casing, 4)
+        pen.stroke(whole, accent, 2)
+        pen.stroke(outside, .systemRed, 2.5)
+        for mark in path.marks {
+            switch mark.kind {
+            case .photo: pen.dot(projection.point(mark.place), 1.5, .white, accent, width: 1)
+            case .added: pen.dot(projection.point(mark.place), 2.5, .white, accent)
+            case .stop: break
+            }
+        }
+    }
+
+    /// Every flight at once, because rings on different batteries belong together, with the
+    /// selected ring heavier.
+    private func drawRings(_ orbit: Orbit, _ projection: Projection, _ pen: Pen) {
+        let accent = NSColor.controlAccentColor, subject = CGPath(ellipseIn: outline(of: orbit, projection), transform: nil)
+        pen.context.addPath(subject)
+        pen.context.setFillColor(NSColor.white.withAlphaComponent(0.2).cgColor)
+        pen.context.fillPath()
+        pen.stroke(subject, Pen.casing, 4)
+        pen.stroke(subject, .white, 2)
+        for path in scene.paths {
+            let whole = CGMutablePath(), chosen = CGMutablePath(), outside = CGMutablePath()
             let points = path.samples.map { projection.point($0.place) }
             whole.addLines(between: points)
-            for i in path.samples.indices.dropFirst() where path.samples[i].isOutside || path.samples[i - 1].isOutside {
-                outside.move(to: points[i - 1])
-                outside.addLine(to: points[i])
-            }
-            stroke(whole, casing, 4)
-            stroke(whole, accent, 2)
-            stroke(outside, .systemRed, 2.5)
-            for mark in path.marks {
-                switch mark.kind {
-                case .photo: dot(projection.point(mark.place), 1.5, .white, accent, width: 1)
-                case .added: dot(projection.point(mark.place), 2.5, .white, accent)
-                case .stop: break
+            for i in path.samples.indices.dropFirst() {
+                let leg = [points[i - 1], points[i]]
+                if path.samples[i].isOutside || path.samples[i - 1].isOutside {
+                    outside.addLines(between: leg)
+                } else if let ring = path.samples[i].ring, ring == scene.selection {
+                    chosen.addLines(between: leg)
                 }
             }
-        }
-
-        for (handle, point) in places(projection) {
-            switch handle {
-            case .takeOff:
-                dot(point, 6.5, .black, .white, width: 2)
-                draw("Take-off", at: CGPoint(x: point.x + 12, y: point.y), size: 12, .white, centred: false)
-            case .corner(let index):
-                let isSelected = index == scene.selection
-                dot(point, 5.5, isSelected ? accent : .white, isSelected ? .white : .black.withAlphaComponent(0.6))
-            case .side:
-                dot(point, 3, .white.withAlphaComponent(0.7), casing, width: 1)
-            case .stop(let index):
-                let isSelected = index == scene.selection
-                dot(point, 10, isSelected ? accent : .white, isSelected ? .white : accent, width: 2)
-                draw("\(index + 1)", at: point, size: 11, isSelected ? .white : .black, centred: true)
+            pen.stroke(whole, Pen.casing, 3)
+            pen.stroke(whole, accent, 1.25)
+            pen.stroke(chosen, accent, 3)
+            pen.stroke(outside, .systemRed, 2.5)
+            for mark in path.marks where mark.kind == .photo {
+                pen.dot(projection.point(mark.place), 1.5, .white, path.sample(at: mark.along).isOutside ? .systemRed : accent, width: 1)
             }
-        }
-        if let cursor = scene.cursor, let path = scene.path {
-            dot(projection.point(path.sample(at: cursor).place), 5.5, accent, .white, width: 2)
         }
     }
 

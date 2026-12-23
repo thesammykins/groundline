@@ -75,8 +75,8 @@ struct SurveyLines {
         while true {
             let p = Point(x, y).rotated(clockwise: bearing)
             let gap = site.spacing(at: p, towards: direction, height: survey.height, reach: camera.along, overlap: survey.frontOverlap)
-            line.append(Station(point: p, aboveGround: survey.height, tilt: tilt, facing: .path, photo: true, stops: false,
-                                speed: min(Site.transitSpeed, gap / camera.mode.interval), level: false))
+            line.append(Station(point: p, aboveGround: survey.height, tilt: tilt, facing: .path, action: .photo, stops: false,
+                                speed: min(Site.transitSpeed, gap / camera.mode.interval)))
             if forward ? y >= end : y <= end { return line }
             y += forward ? gap : -gap
         }

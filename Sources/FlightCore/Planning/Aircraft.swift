@@ -1,34 +1,64 @@
 import Foundation
 
-/// The mapping camera of a DJI drone that can fly DJI Fly waypoint missions, from its
-/// published specifications.
+/// A DJI drone that can fly DJI Fly waypoint missions, from its published specifications.
 public struct Aircraft: Sendable, Identifiable, Hashable {
     public let id: String
     public let name: String
-    /// Diagonal field of view of the wide camera, in degrees.
-    public let fieldOfView: Double
+    /// Widest first.
+    public let lenses: [Lens]
     /// Longest published flight time, in minutes, on the standard battery.
     public let flightMinutes: Double
-    public let photoModes: [PhotoMode]
+
+    public var wide: Lens { lenses[0] }
 
     /// Time to plan for one battery, take-off to landing. DJI quotes 21 typical minutes
     /// against a 36 minute maximum for the Mini 5 Pro; every drone gets that ratio.
     public var plannedMinutes: Double { flightMinutes * 21 / 36 }
 
     public static let all: [Aircraft] = [
-        .init(id: "mini4pro", name: "Mini 4 Pro", fieldOfView: 82.1, flightMinutes: 34,
-              photoModes: [.init(12, 4032, 3024, every: 2), .init(48, 8064, 6048, every: 5)]),
-        .init(id: "mini5pro", name: "Mini 5 Pro", fieldOfView: 84, flightMinutes: 36,
-              photoModes: [.init(12, 4096, 3072, every: 2), .init(50, 8192, 6144, every: 5)]),
-        .init(id: "air3", name: "Air 3", fieldOfView: 82, flightMinutes: 46,
-              photoModes: [.init(12, 4032, 3024, every: 2), .init(48, 8064, 6048, every: 5)]),
-        .init(id: "air3s", name: "Air 3S", fieldOfView: 84, flightMinutes: 45,
-              photoModes: [.init(12, 4096, 3072, every: 2), .init(50, 8192, 6144, every: 5)]),
-        .init(id: "mavic3pro", name: "Mavic 3 Pro", fieldOfView: 84, flightMinutes: 43,
-              photoModes: [.init(20, 5280, 3956, every: 2)]),
-        .init(id: "mavic4pro", name: "Mavic 4 Pro", fieldOfView: 72, flightMinutes: 51,
-              photoModes: [.init(25, 6144, 4096, every: 2), .init(100, 12288, 8192, every: 10)]),
+        .init(id: "mini4pro", name: "Mini 4 Pro", lenses: [
+            .init(24, view: 82.1, zoom: 1, [.init(12, 4032, 3024, every: 2), .init(48, 8064, 6048, every: 5)]),
+        ], flightMinutes: 34),
+        .init(id: "mini5pro", name: "Mini 5 Pro", lenses: [
+            .init(24, view: 84, zoom: 1, [.init(12, 4096, 3072, every: 2), .init(50, 8192, 6144, every: 5)]),
+        ], flightMinutes: 36),
+        .init(id: "air3", name: "Air 3", lenses: [
+            .init(24, view: 82, zoom: 1, [.init(12, 4032, 3024, every: 2), .init(48, 8064, 6048, every: 5)]),
+            .init(70, view: 35, zoom: 3, [.init(12, 4032, 3024, every: 2)]),
+        ], flightMinutes: 46),
+        .init(id: "air3s", name: "Air 3S", lenses: [
+            .init(24, view: 84, zoom: 1, [.init(12, 4096, 3072, every: 2), .init(50, 8192, 6144, every: 5)]),
+            .init(70, view: 35, zoom: 3, [.init(12, 4032, 3024, every: 2)]),
+        ], flightMinutes: 45),
+        .init(id: "mavic3pro", name: "Mavic 3 Pro", lenses: [
+            .init(24, view: 84, zoom: 1, [.init(20, 5280, 3956, every: 2)]),
+            .init(70, view: 35, zoom: 3, [.init(12, 4032, 3024, every: 2)]),
+            .init(166, view: 15, zoom: 7, [.init(12, 4000, 3000, every: 2)]),
+        ], flightMinutes: 43),
+        .init(id: "mavic4pro", name: "Mavic 4 Pro", lenses: [
+            .init(28, view: 72, zoom: 1, [.init(25, 6144, 4096, every: 2), .init(100, 12288, 8192, every: 10)]),
+            .init(70, view: 35, zoom: 2.5, [.init(12, 4032, 3024, every: 2)]),
+            .init(168, view: 15, zoom: 6, [.init(12, 4096, 3072, every: 2)]),
+        ], flightMinutes: 51),
     ]
+}
+
+public struct Lens: Sendable, Identifiable, Hashable {
+    /// Focal length on a 35 mm camera, in millimetres, which is how DJI names its lenses.
+    public let id: Int
+    /// Diagonal field of view, in degrees.
+    public let fieldOfView: Double
+    /// The zoom DJI Fly shows for this lens.
+    public let zoom: Double
+    /// Everyday size first.
+    public let photoModes: [PhotoMode]
+
+    init(_ id: Int, view: Double, zoom: Double, _ photoModes: [PhotoMode]) {
+        self.id = id
+        self.fieldOfView = view
+        self.zoom = zoom
+        self.photoModes = photoModes
+    }
 }
 
 public struct PhotoMode: Sendable, Hashable {
@@ -47,19 +77,37 @@ public struct PhotoMode: Sendable, Hashable {
 }
 
 struct Camera {
+    let lens: Lens
+    let mode: PhotoMode
     /// Tangents of half the field of view across and along the direction of flight.
     let across: Double
-    let along: Double
-    let mode: PhotoMode
+    private(set) var along: Double
+    /// Pixels across the photo or the video frame.
+    private(set) var width: Int
 
-    init(_ aircraft: Aircraft, _ mode: PhotoMode) {
+    init(_ lens: Lens, _ mode: PhotoMode) {
         let w = Double(mode.width), h = Double(mode.height)
-        let diagonal = tan(aircraft.fieldOfView / 2 * .pi / 180)
+        let diagonal = tan(lens.fieldOfView / 2 * .pi / 180)
+        self.lens = lens
+        self.mode = mode
         across = diagonal * w / hypot(w, h)
         along = diagonal * h / hypot(w, h)
-        self.mode = mode
+        width = mode.width
     }
 
-    /// Ground covered by one pixel looking straight down, in metres.
-    func pixel(from height: Double) -> Double { 2 * across * height / Double(mode.width) }
+    /// 4K video. DJI does not publish how it crops the sensor, so this assumes the full width.
+    init(filming lens: Lens) {
+        self.init(lens, lens.photoModes[0])
+        along = across * 9 / 16
+        width = 3840
+    }
+
+    /// What one pixel covers on a surface facing the camera, in metres.
+    func pixel(from distance: Double) -> Double { 2 * across * distance / Double(width) }
+
+    /// The slowest standard shutter speed that keeps movement under half a pixel, as the 400 in 1/400 s.
+    static func shutter(at speed: Double, pixel: Double) -> Int {
+        let speeds = [250, 320, 400, 500, 640, 800, 1000, 1250, 1600, 2000, 2500, 3200, 4000, 5000, 6400, 8000]
+        return speeds.first { Double($0) >= speed / (0.5 * pixel) - 1 } ?? speeds[speeds.count - 1]
+    }
 }

@@ -121,10 +121,14 @@ public struct MissionFile: Sendable {
 
         return waypoints.enumerated().map { index, waypoint in
             var groups: [String] = []
-            if waypoint.photo {
+            switch waypoint.action {
+            case .photo:
                 groups.append(group(from: index, to: index, "takePhoto", [
                     ("payloadPositionIndex", "0"), ("useGlobalPayloadLensIndex", "0"),
                 ]))
+            case .startVideo: groups.append(group(from: index, to: index, "startRecord", [("payloadPositionIndex", "0")]))
+            case .stopVideo: groups.append(group(from: index, to: index, "stopRecord", [("payloadPositionIndex", "0")]))
+            case nil: break
             }
             if index == 0 {
                 groups.append(group(from: 0, to: 0, "gimbalRotate", [

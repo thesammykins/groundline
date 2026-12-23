@@ -30,7 +30,7 @@ struct SendView: View {
                 .padding(.bottom, 20)
         }
         .padding(24)
-        .frame(width: 880, height: 470)
+        .frame(width: 880, height: 580)
         .interactiveDismissDisabled(model.isSending)
         .task { await model.watch() }
         .onChange(of: model.canSend) { if !model.canSend { isAsking = false } }
@@ -39,13 +39,13 @@ struct SendView: View {
     // MARK: Flights
 
     private func flight(_ index: Int) -> some View {
-        let check = model.mission.flights[index].check
+        let flight = model.mission.flights[index], minutes = "\(Int(flight.check.minutes.rounded(.up))) min"
         return HStack(spacing: 10) {
             FlightNumber(number: index + 1, isFilled: model.sent.contains(index))
             RouteThumbnail(flights: model.mission.flights, shown: index).frame(width: 44, height: 44)
             VStack(alignment: .leading, spacing: 1) {
                 Text("Flight \(index + 1)")
-                Text("\(check.photos) photos, \(Int(check.minutes.rounded(.up))) min").font(.callout).foregroundStyle(.secondary)
+                Text(flight.photos.map { "\($0) photos, \(minutes)" } ?? "Video, \(minutes)").font(.callout).foregroundStyle(.secondary)
             }
             .monospacedDigit()
             Spacer(minLength: 4)
@@ -74,20 +74,37 @@ struct SendView: View {
     }
 
     private var facts: some View {
-        let place = model.plan.takeOff
-        return VStack(spacing: 4) {
+        let place = model.plan.takeOff, camera = model.mission.camera
+        let drone = Aircraft.all.first { $0.id == model.plan.aircraftID }
+        return Grid(alignment: .topLeading, horizontalSpacing: 16, verticalSpacing: 5) {
             fact("Take off from", "\(degrees(place.latitude)), \(degrees(place.longitude))")
-            fact("DJI Fly Max Altitude", metres(model.mission.maxAltitude))
-            fact("DJI Fly Return Height", metres(model.mission.returnHeight))
+            Text("Set on the Controller").padding(.top, 8)
+            fact("Camera", "\(camera.lens.zoom.formatted())x, the \(camera.lens.id) mm lens."
+                + (drone.map { $0.lenses.count > 1 } == true ? " Choose it before you tap GO; it can’t change in flight." : ""))
+            switch camera.capture {
+            case .photos: fact("Mode", "Photo, Single Shot")
+            case .timed: fact("Mode", "Photo, Timed Shot, \(camera.photo.interval.formatted()) s")
+            case .video: fact("Mode", "Video, 4K, 30 fps")
+            }
+            if camera.capture != .video { fact("Size", "\(camera.photo.megapixels) MP") }
+            if let shutter = camera.shutter { fact("Shutter", "1/\(shutter) s or faster") }
+            fact("White balance", "Any fixed setting, not Auto")
+            switch camera.capture {
+            case .photos: fact("Start", "The mission takes every photo.")
+            case .timed: fact("Start", "Press the shutter after you tap GO, and again when the last ring ends.")
+            case .video: fact("Start", "The mission starts and stops the recording.")
+            }
+            fact("Return height", metres(model.mission.returnHeight))
+            fact("Max altitude", metres(model.mission.maxAltitude))
         }
         .font(.callout)
     }
 
     private func fact(_ name: String, _ value: String) -> some View {
-        HStack {
+        GridRow {
             Text(name).foregroundStyle(.secondary)
-            Spacer()
-            Text(value).monospacedDigit().textSelection(.enabled)
+            Text(value).monospacedDigit().textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
@@ -102,6 +119,7 @@ struct SendView: View {
                 if model.mission.returnAboveGround > model.plan.limits.ceiling {
                     Text("Return to Home can reach \(metres(model.mission.returnAboveGround)) above the ground.").foregroundStyle(.red)
                 }
+                if let low = model.mission.lowRings(under: model.plan.limits.clearance) { Text(low).foregroundStyle(.red) }
             } else if case .failed(let reason, _) = model.phase {
                 Text(reason).foregroundStyle(.red).textSelection(.enabled)
             }

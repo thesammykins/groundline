@@ -9,7 +9,6 @@ public struct FlightCheck: Sendable {
     public private(set) var furthestFromTakeOff = 0.0
     public private(set) var distance = 0.0
     public private(set) var minutes = 0.0
-    public private(set) var photos = 0
     /// Any of these stops the flight from being written.
     public private(set) var blocking: [FlightIssue] = []
 
@@ -33,11 +32,13 @@ public struct FlightCheck: Sendable {
             return
         }
         let ceiling = limits.ceiling - elevation.source.margin
-        var highest: (Double, Int)?, lowest: (Double, Int)?, missing: Int?
+        var highest: (Double, Int)?, missing: Int?
+        var lowest: (height: Double, limit: Double, at: Int)?
 
-        func record(_ aboveGround: Double, _ index: Int) {
+        func record(_ aboveGround: Double, _ index: Int, limit: Double) {
             if aboveGround > highestAboveGround { highestAboveGround = aboveGround; highest = (aboveGround, index) }
-            if aboveGround < lowestAboveGround { lowestAboveGround = aboveGround; lowest = (aboveGround, index) }
+            lowestAboveGround = min(lowestAboveGround, aboveGround)
+            if aboveGround - limit < lowest.map({ $0.height - $0.limit }) ?? .infinity { lowest = (aboveGround, limit, index) }
         }
 
         var seconds = first.height / Self.climbRate + last.height / Self.climbRate
@@ -45,11 +46,10 @@ public struct FlightCheck: Sendable {
             let here = frame.point(waypoint.place)
             highestAboveTakeOff = max(highestAboveTakeOff, waypoint.height)
             furthestFromTakeOff = max(furthestFromTakeOff, here.length)
-            if waypoint.photo { photos += 1 }
             if waypoint.stops { seconds += 3 }
             guard index + 1 < waypoints.count else {
                 if let ground = elevation.ground(at: waypoint.place) {
-                    record(waypoint.height + home - ground, index)
+                    record(waypoint.height + home - ground, index, limit: limits.clearance)
                 } else { missing = missing ?? index }
                 break
             }
@@ -57,13 +57,14 @@ public struct FlightCheck: Sendable {
             let there = frame.point(next.place)
             let length = here.distance(to: there)
             let steps = max(1, Int(length.rounded(.up)))
+            let limit = limits.lowest(from: waypoint, to: next, over: elevation.source)
             for step in 0...steps {
                 let t = Double(step) / Double(steps)
                 guard let ground = elevation.ground(at: frame.coordinate(here + (there - here) * t)) else {
                     missing = missing ?? index
                     continue
                 }
-                record(waypoint.height + (next.height - waypoint.height) * t + home - ground, index)
+                record(waypoint.height + (next.height - waypoint.height) * t + home - ground, index, limit: limit)
             }
             distance += hypot(length, next.height - waypoint.height)
             seconds += max(length / waypoint.speed, abs(next.height - waypoint.height) / Self.climbRate)
@@ -99,8 +100,8 @@ public struct FlightCheck: Sendable {
         if let (height, at) = highest, height > ceiling + 0.05 {
             blocking.append(.aboveCeiling(height, limit: ceiling, waypoint: at))
         }
-        if let (height, at) = lowest, height < limits.clearance - 0.05 {
-            blocking.append(.belowClearance(height, limit: limits.clearance, waypoint: at))
+        if let lowest, lowest.height < lowest.limit - 0.05 {
+            blocking.append(.belowClearance(lowest.height, limit: lowest.limit, waypoint: lowest.at))
         }
         if let (at, low) = waypoints.enumerated().min(by: { $0.element.height < $1.element.height }), low.height < 2 {
             blocking.append(.belowTakeOff(low.height, waypoint: at))

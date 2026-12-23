@@ -3,6 +3,9 @@
 Plans photogrammetry flights for DJI Fly drones and puts them on a DJI RC over USB. Flights hold their height above the
 ground itself, so on a hill the drone can climb well past 120 m above take-off while staying under 120 m above the ground.
 
+It plans parallel lines over an area, points placed by hand, and orbits: rings around a house, tank or statue, for a 3D
+model or a Gaussian splat.
+
 `FlightCore` does the work. `GroundlineApp` is the Mac app and `groundline` is a command line over the same code.
 
 ```
@@ -23,6 +26,13 @@ swift run groundline send site.json 1 <mission>  # replace a mission with flight
   `parallel` action groups. A camera tilt and a photo at the same waypoint give a photo at the wrong angle.
 - **DJI Fly has no import.** It only lists missions it made, so `Controller` replaces the file of one of those, after backing
   it up, and copies the drone's model code from it.
+- **DJI Fly keeps the camera out of the mission.** Lens, photo or video mode, photo size, shutter and white balance are all set
+  by hand, once for the whole route. `Mission.camera` works them out and the send sheet lists them. A mission can only take
+  photos and start or stop a recording, so for timed photos the pilot starts the timer.
+- **A lens changes the distance, not the detail.** `Orbit.detail` is what one pixel covers; a longer lens moves the rings out.
+- **Rings go below the clearance setting**, down to 5 m above LiDAR ground or 15 m above radar ground, because they have to see
+  under the eaves. `Mission.lowRings` warns, since the ground data has no trees or wires. The trips there and back, and Return
+  Height, keep the clearance and also clear the subject: see `FlightPlan.tripLimits`.
 - **Flights stop at 150 waypoints.** DJI Fly holds 200, but pilots report the RC 2 freezing on missions of 100 to 200.
 
 - **MTP cannot overwrite**, so a cable pulled mid-copy leaves the mission's folder empty. `Controller` notes the backup before

@@ -12,6 +12,8 @@ struct FlightPath: Sendable {
         let place: MKMapPoint
         /// Over the ceiling or under the clearance.
         let isOutside: Bool
+        /// The orbit's ring this is part of.
+        let ring: Int?
 
         var aboveGround: Double { height - ground }
     }
@@ -42,7 +44,7 @@ struct FlightPath: Sendable {
     init?(_ flight: Flight, plan: FlightPlan, ground: ElevationGrid) {
         guard let home = ground.ground(at: plan.takeOff) else { return nil }
         let frame = LocalFrame(origin: plan.takeOff)
-        let limits = (plan.limits.clearance - 0.05)...(plan.limits.ceiling - ground.source.margin + 0.05)
+        let ceiling = plan.limits.ceiling - ground.source.margin + 0.05
         var stops: [Coordinate] = []
         if case .points(let route) = plan.route { stops = route.stops.map(\.place) }
 
@@ -51,7 +53,7 @@ struct FlightPath: Sendable {
         for (index, waypoint) in flight.waypoints.enumerated() {
             let here = frame.point(waypoint.place)
             if let below = ground.ground(at: waypoint.place), index > 0, index < flight.waypoints.count - 1 {
-                var kind = waypoint.photo ? Mark.Kind.photo : .added
+                var kind = waypoint.action == .photo ? Mark.Kind.photo : .added
                 // The planner keeps stops in order and adds its own points between them.
                 if let match = stops.indices.dropFirst(nextStop).first(where: {
                     let stop = frame.point(stops[$0])
@@ -66,13 +68,15 @@ struct FlightPath: Sendable {
             let next = flight.waypoints[index + 1], there = frame.point(next.place)
             let length = hypot(there.x - here.x, there.y - here.y)
             let steps = max(1, Int((length / 2).rounded(.up)))
+            let lowest = plan.tripLimits.lowest(from: waypoint, to: next, over: ground.source) - 0.05
             for step in (index == 0 ? 0 : 1)...steps {
                 let t = Double(step) / Double(steps)
                 let place = frame.coordinate(Point(here.x + (there.x - here.x) * t, here.y + (there.y - here.y) * t))
                 guard let below = ground.ground(at: place) else { continue }
                 let height = waypoint.height + (next.height - waypoint.height) * t + home
                 samples.append(Sample(along: along + length * t, ground: below, height: height, place: MKMapPoint(place),
-                                      isOutside: !limits.contains(height - below)))
+                                      isOutside: height - below > ceiling || height - below < lowest,
+                                      ring: waypoint.ring == next.ring ? next.ring : nil))
             }
             along += length
         }

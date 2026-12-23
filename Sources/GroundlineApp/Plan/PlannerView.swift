@@ -8,15 +8,24 @@ struct PlannerView: View {
     @State private var editor = PlanEditor()
     @State private var camera = MapCamera()
     @State private var isSending = false
+    /// How far out the widest ring was when the map last moved to show it.
+    @State private var shownReach = 0.0
+
+    private static let settingsWidth = 256.0
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 0) {
-                FlightMap(editor: editor, camera: camera)
-                    .overlay { if editor.plan == nil { PlacePicker(editor: editor, camera: camera) } }
-                if editor.plan != nil { PlanSettings(editor: editor).frame(width: 256) }
+            GeometryReader { space in
+                HStack(spacing: 0) {
+                    // Rings are set from the side, so that view gets more room than the map.
+                    FlightMap(editor: editor, camera: camera)
+                        .frame(width: editor.mode == .orbit ? (space.size.width - Self.settingsWidth) * 0.4 : nil)
+                        .overlay { if editor.plan == nil { PlacePicker(editor: editor, camera: camera) } }
+                    if editor.mode == .orbit { RingView(editor: editor) }
+                    if editor.plan != nil { PlanSettings(editor: editor).frame(width: Self.settingsWidth) }
+                }
             }
-            if editor.plan != nil { ProfileView(editor: editor).padding(.top, 10) }
+            if editor.plan != nil, editor.mode != .orbit { ProfileView(editor: editor).padding(.top, 10) }
         }
         .frame(minWidth: 820, minHeight: 640)
         .toolbar {
@@ -40,7 +49,19 @@ struct PlannerView: View {
             editor.onCommit = { document.plan = $0 }
             editor.show(document.plan)
         }
-        .onChange(of: document.plan) { editor.show(document.plan) }
+        .onChange(of: document.plan) {
+            editor.show(document.plan)
+            // Once the map has the size this mode gives it.
+            Task { showRings() }
+        }
+    }
+
+    /// Keeps an orbit in view when a lens or a distance changes how far out it goes.
+    private func showRings() {
+        let reach = editor.rings.map(\.radius).max() ?? 0
+        guard let plan = editor.plan, abs(reach - shownReach) > shownReach * 0.1 else { return }
+        shownReach = reach
+        if reach > 0 { camera.go(to: MKMapRect(around: ([plan.takeOff] + plan.places).map(CLLocationCoordinate2D.init))) }
     }
 }
 

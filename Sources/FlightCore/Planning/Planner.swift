@@ -8,11 +8,12 @@ public enum Planner {
         guard plan.limits.ceiling <= 120, plan.limits.clearance >= 5, plan.limits.clearance < plan.limits.ceiling else {
             throw .invalid("The ceiling can be at most 120 m, and the clearance at least 5 m")
         }
-        let site = Site(plan: plan, elevation: elevation)
+        let site = Site(plan: plan, elevation: elevation), limits = plan.tripLimits
         guard site.home != nil else { throw .terrain("There is no ground height at the take-off point") }
 
         var chunks: [[Station]]
         var pixel: Double?, bearing: Double?
+        let rings = plan.rings
         switch plan.route {
         case .survey(let survey):
             let lines = try SurveyLines(survey, camera: camera, site: site)
@@ -20,13 +21,25 @@ public enum Planner {
             pixel = camera.pixel(from: survey.height)
             bearing = lines.bearing
         case .orbit(let orbit):
-            chunks = try Self.rings(orbit, site: site)
+            chunks = try orbit.stations(camera: camera, site: site)
         case .points(let route):
             chunks = [try Self.stations(route, camera: camera, site: site)]
         }
 
         func fly(_ chunks: ArraySlice<[Station]>) -> Flight {
             var stations = Array(chunks.joined())
+            var photos: Int? = stations.count { $0.action == .photo }
+            if case .orbit(let orbit) = plan.route {
+                let last = stations.count - 1
+                (stations[0].stops, stations[last].stops) = (true, true)
+                switch orbit.capture {
+                case .photos: break
+                case .timed: photos = chunks.indices.reduce(0) { $0 + rings[$1].photos }
+                case .video:
+                    photos = nil
+                    (stations[0].action, stations[last].action) = (.startVideo, .stopVideo)
+                }
+            }
             if case .points(let route) = plan.route, !route.followsGround {
                 stations = site.goingAndComing(stations)
             } else {
@@ -34,8 +47,8 @@ public enum Planner {
             }
             let waypoints = site.waypoints(stations)
             return Flight(waypoints: waypoints, check: FlightCheck(
-                waypoints, takeOff: plan.takeOff, elevation: elevation, limits: plan.limits,
-                plannedMinutes: aircraft.plannedMinutes))
+                waypoints, takeOff: plan.takeOff, elevation: elevation, limits: limits,
+                plannedMinutes: aircraft.plannedMinutes), photos: photos)
         }
         func fits(_ flight: Flight) -> Bool {
             flight.waypoints.count <= FlightCheck.waypointLimit && flight.check.minutes <= aircraft.plannedMinutes
@@ -62,32 +75,20 @@ public enum Planner {
             start = end
             guard flights.count <= 40 else { throw .invalid("This needs more than 40 flights. Fly higher or map a smaller area.") }
         }
-        return Mission(flights: flights, elevation: elevation.source, pixel: pixel, bearing: bearing)
+        return Mission(flights: flights, elevation: elevation.source, camera: Self.settings(plan, camera, chunks), pixel: pixel, bearing: bearing)
     }
 
-    /// A photo every 10 degrees.
-    private static func rings(_ orbit: Orbit, site: Site) throws(PlanError) -> [[Station]] {
-        guard (5...300).contains(orbit.radius), !orbit.heights.isEmpty else {
-            throw .invalid("An orbit needs a radius from 5 to 300 m and at least one height")
+    private static func settings(_ plan: FlightPlan, _ camera: Camera, _ chunks: [[Station]]) -> CameraSettings {
+        let shutters: [Int], capture: Capture
+        if case .orbit(let orbit) = plan.route {
+            shutters = plan.rings.map { Camera.shutter(at: $0.speed, pixel: $0.pixel) }
+            capture = orbit.capture
+        } else {
+            shutters = chunks.joined().filter { $0.action == .photo && !$0.stops }
+                .map { Camera.shutter(at: $0.speed, pixel: camera.pixel(from: $0.aboveGround)) }
+            capture = .photos
         }
-        let centre = site.frame.point(orbit.centre)
-        guard let base = site.rise(centre) else { throw .terrain("There is no ground height at the centre of the orbit") }
-        let facing = Facing.place(orbit.centre, height: base + orbit.aim)
-        // Start each ring on the side nearest take-off.
-        let start = centre.bearing(to: Point(0, 0))
-        var rings: [[Station]] = []
-        for height in orbit.heights {
-            var ring: [Station] = []
-            for step in 0..<36 {
-                let point = centre + Point(0, orbit.radius).rotated(clockwise: start + Double(step) * 10)
-                guard let rise = site.rise(point) else { throw .terrain("The orbit leaves the ground data") }
-                let tilt = -atan2(height - orbit.aim, orbit.radius) * 180 / .pi
-                ring.append(Station(point: point, aboveGround: base + height - rise, tilt: tilt, facing: facing,
-                                    photo: true, stops: false, speed: 3, level: true))
-            }
-            rings.append(ring)
-        }
-        return rings
+        return CameraSettings(lens: camera.lens, photo: camera.mode, capture: capture, shutter: shutters.max())
     }
 
     private static func stations(_ route: PointRoute, camera: Camera, site: Site) throws(PlanError) -> [Station] {
@@ -101,7 +102,7 @@ public enum Planner {
             case .aboveTakeOff(let height): height - rise
             }
             let station = Station(point: point, aboveGround: aboveGround, tilt: stop.tilt, facing: stop.facing,
-                                  photo: stop.photo, stops: true, speed: 5, level: false)
+                                  action: stop.photo ? .photo : nil, stops: true, speed: 5)
             if let overlap = route.overlap, let last = stations.last {
                 guard (0.3...0.95).contains(overlap) else { throw .invalid("Overlap must be between 30% and 95%") }
                 stations += site.photos(from: last, to: station, camera: camera, overlap: overlap)
@@ -113,8 +114,9 @@ public enum Planner {
 }
 
 private extension Route {
+    /// Half a line is still a line, but half a ring leaves a gap.
     var canSplit: Bool {
-        if case .points = self { false } else { true }
+        if case .survey = self { true } else { false }
     }
 }
 
@@ -124,11 +126,16 @@ struct Station {
     var aboveGround: Double
     var tilt: Double
     var facing: Facing
-    var photo: Bool
+    var action: CameraAction?
     var stops: Bool
     var speed: Double
-    /// Part of a level ring: the legs between are straight, not ground-following.
-    var level: Bool
+    /// The orbit's ring this is part of.
+    var ring: Int?
+    /// Where a ring keeps its own height: the legs between are straight, not ground-following.
+    var isLevel = false
+
+    /// Rather than on the way there or back.
+    var isOnRoute: Bool { action == .photo || ring != nil }
 }
 
 struct Site {
@@ -140,11 +147,15 @@ struct Site {
     /// How far a straight leg may stray from its height above ground before a point is added.
     static let tolerance = 3.0
     static let transitSpeed = 10.0
+    static let slowest = 0.5
+    /// How far to one side of a ring's end the drone comes down to it. DJI Fly may refuse two
+    /// waypoints in exactly the same place.
+    static let beside = 2.0
 
     init(plan: FlightPlan, elevation: ElevationGrid) {
         frame = LocalFrame(origin: plan.takeOff)
         self.elevation = elevation
-        limits = plan.limits
+        limits = plan.tripLimits
         home = elevation.ground(at: plan.takeOff)
     }
 
@@ -163,12 +174,21 @@ struct Site {
         guard let first = stations.first, let last = stations.last else { return [] }
         func above(_ station: Station) -> Station {
             Station(point: Point(0, 0), aboveGround: min(max(station.aboveGround, heights.lowerBound), heights.upperBound),
-                    tilt: station.tilt, facing: .path, photo: false, stops: true, speed: Self.transitSpeed, level: false)
+                    tilt: station.tilt, facing: .path, stops: true, speed: Self.transitSpeed)
         }
-        var route = [above(first)]
+        /// Rings start lower than the trip to them, so fly there first and then come down.
+        func beside(_ station: Station) -> [Station] {
+            let away = station.point.length
+            guard station.ring != nil, station.aboveGround < heights.lowerBound, away > Self.beside else { return [] }
+            return [Station(point: station.point * (1 - Self.beside / away), aboveGround: heights.lowerBound, tilt: station.tilt,
+                            facing: station.facing, stops: true, speed: Self.transitSpeed)]
+        }
+        var route = [above(first)] + beside(first)
         // Settle the camera before the first photo: a tilt and a photo at one waypoint blur
         // together in DJI Fly and the photo comes out at the wrong angle.
-        if first.point.length > 5 { route.append(contentsOf: stations) } else { route += stations.dropFirst(first.photo ? 0 : 1) }
+        let isAlreadyThere = first.point.length <= 5 && first.action == nil && first.ring == nil
+        route += stations.dropFirst(isAlreadyThere ? 1 : 0)
+        route += beside(last)
         route.append(above(last))
         return route
     }
@@ -177,7 +197,7 @@ struct Site {
         guard var last = stations.first else { return [] }
         var route = [last]
         for next in stations.dropFirst() {
-            if !(last.level && next.level) { route += pointsBetween(last, next) }
+            if !(last.isLevel && next.isLevel) { route += pointsBetween(last, next) }
             route.append(next)
             last = next
         }
@@ -215,8 +235,9 @@ struct Site {
             let t = Double(i) / Double(steps)
             return Station(point: a.point + (b.point - a.point) * t,
                            aboveGround: a.aboveGround + (b.aboveGround - a.aboveGround) * t,
-                           tilt: b.tilt, facing: b.facing, photo: false, stops: false,
-                           speed: a.photo && b.photo ? min(a.speed, b.speed) : Self.transitSpeed, level: false)
+                           tilt: b.tilt, facing: b.facing, stops: false,
+                           speed: a.isOnRoute && b.isOnRoute ? min(a.speed, b.speed) : Self.transitSpeed,
+                           ring: a.ring == nil ? nil : b.ring)
         }
     }
 
@@ -235,8 +256,8 @@ struct Site {
             guard at < length - step * 0.3 else { return result }
             result.append(Station(point: a.point + along * at,
                                   aboveGround: a.aboveGround + (b.aboveGround - a.aboveGround) * at / length,
-                                  tilt: b.tilt, facing: b.facing, photo: true, stops: false,
-                                  speed: min(5, step / camera.mode.interval), level: false))
+                                  tilt: b.tilt, facing: b.facing, action: .photo, stops: false,
+                                  speed: min(5, step / camera.mode.interval)))
         }
     }
 
@@ -277,12 +298,12 @@ struct Site {
                 let next = stations[index + 1]
                 let climb = abs((rise(next.point) ?? 0) + next.aboveGround - height)
                 if climb > 0.5 {
-                    speed = min(speed, FlightCheck.climbRate * station.point.distance(to: next.point) / climb)
+                    speed = min(speed, FlightCheck.climbRate * max(station.point.distance(to: next.point) / climb, 1))
                 }
             }
             return Waypoint(place: frame.coordinate(station.point), height: height, aboveGround: station.aboveGround,
-                            speed: max(speed, 0.5), tilt: station.tilt, facing: station.facing,
-                            photo: station.photo, stops: station.stops)
+                            speed: max(speed, Self.slowest), tilt: station.tilt, facing: station.facing,
+                            action: station.action, stops: station.stops, ring: station.ring)
         }
     }
 }

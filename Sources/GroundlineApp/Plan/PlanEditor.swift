@@ -10,6 +10,7 @@ final class PlanEditor {
         case map = "Map"
         case model = "3D Model"
         case points = "Points"
+        case orbit = "Orbit"
     }
 
     /// Something that can be dragged on the map.
@@ -19,6 +20,9 @@ final class PlanEditor {
         /// The middle of the side after this corner. Dragging it makes a new corner.
         case side(Int)
         case stop(Int)
+        /// The middle of an orbit's subject, and its edge.
+        case centre
+        case edge
     }
 
     private(set) var plan: FlightPlan?
@@ -32,7 +36,7 @@ final class PlanEditor {
 
     /// Which flight the profile shows.
     var flight = 0
-    /// The selected corner or stop.
+    /// The selected corner, stop or ring.
     var selection: Int?
     /// Metres along the flight, under the pointer or where Play has got to.
     var cursor: Double?
@@ -41,6 +45,7 @@ final class PlanEditor {
     @ObservationIgnored var onCommit: (FlightPlan) -> Void = { _ in }
     @ObservationIgnored private var lastSurvey: Survey?
     @ObservationIgnored private var lastPoints: PointRoute?
+    @ObservationIgnored private var lastOrbit: Orbit?
     /// The plan `mission` was worked out from.
     private var planned: FlightPlan?
     @ObservationIgnored private var wanted: (FlightPlan, ElevationGrid)?
@@ -53,7 +58,8 @@ final class PlanEditor {
         switch plan?.route {
         case .survey(let survey): survey.purpose == .map ? .map : .model
         case .points: .points
-        case .orbit, nil: nil
+        case .orbit: .orbit
+        case nil: nil
         }
     }
 
@@ -70,7 +76,9 @@ final class PlanEditor {
     /// Shows the document's plan: on opening, and after undo or redo.
     func show(_ new: FlightPlan?) {
         guard new != plan else { return }
+        let old = mode
         plan = new
+        if mode != old { selection = mode == .orbit ? 0 : nil }
         if let count = new?.handleCount, let selection, selection >= count { self.selection = nil }
         update()
         loadGroundIfNeeded()
@@ -80,7 +88,7 @@ final class PlanEditor {
         guard let middle = try? Coordinate(latitude: centre.latitude, longitude: centre.longitude) else { return }
         let frame = LocalFrame(origin: middle), half = min(max(size / 5, 30), 150)
         plan = FlightPlan(
-            name: "Groundline plan", aircraftID: aircraft.id, megapixels: aircraft.photoModes[0].megapixels,
+            name: "Groundline plan", aircraftID: aircraft.id, megapixels: aircraft.wide.photoModes[0].megapixels,
             takeOff: frame.coordinate(Point(0, -half * 1.25)),
             route: .survey(Survey(purpose: .map, area: Self.square(half, in: frame), height: 60)))
         commit()
@@ -108,7 +116,7 @@ final class PlanEditor {
         switch plan.route {
         case .survey(let survey): lastSurvey = survey
         case .points(let route): lastPoints = route
-        case .orbit: break
+        case .orbit(let orbit): lastOrbit = orbit
         }
         stop()
         flight = 0
@@ -128,9 +136,31 @@ final class PlanEditor {
                     .init(place: $0, height: .aboveGround(survey?.height ?? 60))
                 }))
                 selection = plan.handleCount > 0 ? 0 : nil
+            case .orbit:
+                var orbit = lastOrbit ?? Orbit(centre: Self.middle(of: plan), lens: 24)
+                orbit.lens = Self.lens(closestTo: orbit.lens, on: plan.aircraftID)
+                plan.route = .orbit(orbit)
+                selection = 0
             }
         }
         commit()
+    }
+
+    /// Keeps the photo size and the lens where the new drone has them.
+    func setAircraft(_ id: Aircraft.ID) {
+        change { plan in
+            plan.aircraftID = id
+            let sizes = Aircraft.all.first { $0.id == id }?.wide.photoModes.map(\.megapixels) ?? []
+            if !sizes.contains(plan.megapixels), let first = sizes.first { plan.megapixels = first }
+            if case .orbit(var orbit) = plan.route {
+                orbit.lens = Self.lens(closestTo: orbit.lens, on: id)
+                plan.route = .orbit(orbit)
+            }
+        }
+    }
+
+    private static func lens(closestTo lens: Lens.ID, on id: Aircraft.ID) -> Lens.ID {
+        Aircraft.all.first { $0.id == id }?.lenses.map(\.id).min { abs($0 - lens) < abs($1 - lens) } ?? lens
     }
 
     /// Returns the handle to keep dragging: pulling on a side turns it into a corner.
@@ -150,6 +180,13 @@ final class PlanEditor {
             case (.stop(let i), .points(var route)):
                 route.stops[i].place = place
                 plan.route = .points(route)
+            case (.centre, .orbit(var orbit)):
+                orbit.centre = place
+                plan.route = .orbit(orbit)
+            case (.edge, .orbit(var orbit)):
+                let out = LocalFrame(origin: orbit.centre).point(place)
+                orbit.size = min(max(hypot(out.x, out.y).rounded(), 3), 30)
+                plan.route = .orbit(orbit)
             default: break
             }
         }
@@ -177,8 +214,11 @@ final class PlanEditor {
 
     var canRemoveSelection: Bool {
         guard let selection, let plan, selection < plan.handleCount else { return false }
-        if case .survey(let survey) = plan.route { return survey.area.count > 3 }
-        return true
+        return switch plan.route {
+        case .survey(let survey): survey.area.count > 3
+        case .orbit(let orbit): orbit.rings.count > 1
+        case .points: true
+        }
     }
 
     func removeSelection() {
@@ -193,7 +233,10 @@ final class PlanEditor {
                 route.stops.remove(at: index)
                 plan.route = .points(route)
                 selection = route.stops.isEmpty ? nil : min(index, route.stops.count - 1)
-            case .orbit: break
+            case .orbit(var orbit):
+                orbit.rings.remove(at: index)
+                plan.route = .orbit(orbit)
+                selection = min(index, orbit.rings.count - 1)
             }
         }
         commit()
@@ -205,6 +248,7 @@ final class PlanEditor {
         switch plan.route {
         case .survey(let survey) where survey.area.indices.contains(selection): (handle, place) = (.corner(selection), survey.area[selection])
         case .points(let route) where route.stops.indices.contains(selection): (handle, place) = (.stop(selection), route.stops[selection].place)
+        case .orbit(let orbit): (handle, place) = (.centre, orbit.centre)
         default: return
         }
         _ = move(handle, to: LocalFrame(origin: place).coordinate(Point(east, north)))
@@ -240,6 +284,57 @@ final class PlanEditor {
             plan.route = .points(route)
         }
     }
+
+    // MARK: Orbits
+
+    /// Detail that can be asked for: from as close as the drone may get, out to 3 cm per pixel.
+    var details: ClosedRange<Double> {
+        guard case .orbit(let orbit) = plan?.route, let ring = rings.first else { return 0.004...0.03 }
+        return max(0.004, ring.pixel / ring.distance * orbit.nearest)...0.03
+    }
+
+    var rings: [RingShape] { plan?.rings ?? [] }
+
+    /// Tilts the camera, which moves the ring up or down.
+    func setTilt(_ tilt: Double, ofRing index: Int) {
+        changeOrbit { if $0.rings.indices.contains(index) { $0.rings[index].tilt = min(max(tilt.rounded(), -85), -5) } }
+    }
+
+    /// Moves a wide ring by itself, and the others together.
+    func setDistance(_ distance: Double, ofRing index: Int) {
+        guard rings.indices.contains(index) else { return }
+        let ring = rings[index], details = details
+        changeOrbit { orbit in
+            if orbit.rings[index].spread > 1 {
+                orbit.rings[index].spread = min(max(orbit.rings[index].spread * distance / ring.distance, 1.2), 4)
+            } else {
+                orbit.detail = min(max((ring.pixel * distance / ring.distance * 10_000).rounded() / 10_000, details.lowerBound), details.upperBound)
+            }
+        }
+    }
+
+    /// Fills the widest gap between the tilts there are.
+    func addRing() {
+        changeOrbit { orbit in
+            let tilts = ([-85, -5] + orbit.rings.filter { $0.spread == 1 }.map(\.tilt)).sorted()
+            guard let gap = zip(tilts, tilts.dropFirst()).max(by: { $0.1 - $0.0 < $1.1 - $1.0 }) else { return }
+            let new = Orbit.Ring(tilt: ((gap.0 + gap.1) / 2).rounded())
+            let index = orbit.rings.firstIndex { $0.spread > 1 || $0.tilt < new.tilt } ?? orbit.rings.count
+            orbit.rings.insert(new, at: index)
+            selection = index
+        }
+        commit()
+    }
+
+    func changeOrbit(_ edit: (inout Orbit) -> Void) {
+        change { plan in
+            guard case .orbit(var orbit) = plan.route else { return }
+            edit(&orbit)
+            plan.route = .orbit(orbit)
+        }
+    }
+
+    // MARK: Limits
 
     /// Brings heights that no longer fit back inside the new limits.
     func setLimits(_ limits: Limits) {
@@ -323,7 +418,7 @@ final class PlanEditor {
 
     func loadGroundIfNeeded() {
         guard let plan else { return }
-        let places = [plan.takeOff] + plan.route.places
+        let places = [plan.takeOff] + plan.places
         // LiDAR is worth asking for again whenever the site changes: it may cover the new one.
         if let ground, places == loadedPlaces || ground.source == .lidar5m && places.allSatisfy({ ground.reaches(200, around: $0) }) {
             loading?.cancel()
@@ -336,7 +431,7 @@ final class PlanEditor {
         groundFailed = false
         loading = Task {
             do {
-                let grid = try await Elevation.grid(takeOff: plan.takeOff, places: plan.route.places)
+                let grid = try await Elevation.grid(takeOff: plan.takeOff, places: plan.places)
                 guard !Task.isCancelled else { return }
                 ground = grid
                 loadedPlaces = places
@@ -359,21 +454,26 @@ final class PlanEditor {
 
     /// Somewhere to start mapping when the plan has no area yet.
     private static func area(around plan: FlightPlan) -> [Coordinate] {
-        let frame = LocalFrame(origin: plan.takeOff), points = plan.route.places.map(frame.point)
+        let frame = LocalFrame(origin: middle(of: plan)), points = plan.places.map(frame.point)
+        return square(max(points.map(\.x).max() ?? 60, points.map(\.y).max() ?? 60, 30), in: frame)
+    }
+
+    /// The middle of what the plan covers, or the take-off point when that is nothing.
+    private static func middle(of plan: FlightPlan) -> Coordinate {
+        let frame = LocalFrame(origin: plan.takeOff), points = plan.places.map(frame.point)
         guard let left = points.map(\.x).min(), let right = points.map(\.x).max(),
-              let bottom = points.map(\.y).min(), let top = points.map(\.y).max() else { return square(60, in: frame) }
-        let middle = frame.coordinate(Point((left + right) / 2, (bottom + top) / 2))
-        return square(max(right - left, top - bottom, 60) / 2, in: LocalFrame(origin: middle))
+              let bottom = points.map(\.y).min(), let top = points.map(\.y).max() else { return plan.takeOff }
+        return frame.coordinate(Point((left + right) / 2, (bottom + top) / 2))
     }
 }
 
 extension FlightPlan {
-    /// How many corners or stops there are to select.
+    /// How many corners, stops or rings there are to select.
     var handleCount: Int {
         switch route {
         case .survey(let survey): survey.area.count
         case .points(let route): route.stops.count
-        case .orbit: 0
+        case .orbit(let orbit): orbit.rings.count
         }
     }
 }

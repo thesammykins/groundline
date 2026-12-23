@@ -67,6 +67,14 @@ public enum ElevationSource: String, Sendable, Codable, CaseIterable {
         }
     }
 
+    /// The lowest an orbit's rings may get above the ground: 5 m, plus the radar's error.
+    var ringClearance: Double {
+        switch self {
+        case .lidar5m: 5
+        case .radar30m: 15
+        }
+    }
+
     var service: String {
         switch self {
         case .lidar5m: "DEM_LiDAR_5m_2025"
