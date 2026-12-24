@@ -3,8 +3,8 @@
 Plans photogrammetry flights for DJI Fly drones and puts them on a DJI RC over USB. Flights hold their height above the
 ground itself, so on a hill the drone can climb well past 120 m above take-off while staying under 120 m above the ground.
 
-It plans parallel lines over an area, points placed by hand, and orbits: rings around a house, tank or statue, for a 3D
-model or a Gaussian splat.
+It plans parallel lines over an area, points placed by hand, and close passes for a 3D model or a Gaussian splat: rings
+around a house or tank (`Orbit`), rings up a mast or silo (`Tower`) and rows past one side of a building (`Facade`).
 
 `FlightCore` does the work. `GroundlineApp` is the Mac app and `groundline` is a command line over the same code.
 
@@ -29,15 +29,18 @@ swift run groundline send site.json 1 <mission>  # replace a mission with flight
 - **DJI Fly keeps the camera out of the mission.** Lens, photo or video mode, photo size, shutter and white balance are all set
   by hand, once for the whole route. `Mission.camera` works them out and the send sheet lists them. A mission can only take
   photos and start or stop a recording, so for timed photos the pilot starts the timer.
-- **A lens changes the distance, not the detail.** `Orbit.detail` is what one pixel covers; a longer lens moves the rings out.
+- **A lens changes the distance, not the detail.** `Subject.detail` is what one pixel covers; a longer lens moves the passes out.
   A survey stores its height, so `PlanEditor` moves that when the lens or drone changes, as far as the limits allow.
 - **A timed survey only has waypoints at the ends of lines** and where the ground bends, so it needs far fewer flights. The timer
   keeps its own pace, so the whole line flies at the speed its closest two photos need. It also fires in the turns.
-- **Rings go below the clearance setting**, down to 5 m above LiDAR ground or 15 m above radar ground, because they have to see
-  under the eaves. `Mission.lowRings` warns, since the ground data has no trees or wires. The trips there and back, and Return
-  Height, keep the clearance and also clear the subject: see `FlightPlan.tripLimits`.
+- **Rings and rows go below the clearance setting**, down to 5 m above LiDAR ground or 15 m above radar ground, because they
+  have to see under the eaves. `Mission.lowPasses` warns, since the ground data has no trees, buildings or wires. The trips there
+  and back, and Return Height, keep the clearance and also clear the subject: see `FlightPlan.tripLimits`.
+- **A facade holds one compass heading along each row** (`smoothTransition`). None of the DJI Fly missions its files were checked
+  against uses that mode, so fly a short facade before relying on it.
+- **DJI Fly may refuse two waypoints in the same place.** On a low wall or a steep slope one pass can start exactly where the last
+  one ended, so it starts 1 m higher.
 - **Flights stop at 150 waypoints.** DJI Fly holds 200, but pilots report the RC 2 freezing on missions of 100 to 200.
-
 - **MTP cannot overwrite**, so a cable pulled mid-copy leaves the mission's folder empty. `Controller` notes the backup before
   it deletes anything, lists that mission as unfinished, and finishes the job when it is replaced again.
 - **One Return Height covers every flight in a mission**, because it is one setting in DJI Fly. Use `Mission.returnHeight` and

@@ -12,8 +12,8 @@ struct FlightPath: Sendable {
         let place: MKMapPoint
         /// Over the ceiling or under the clearance.
         let isOutside: Bool
-        /// The orbit's ring this is part of.
-        let ring: Int?
+        /// The ring or row this is part of.
+        let pass: Int?
 
         var aboveGround: Double { height - ground }
     }
@@ -81,7 +81,7 @@ struct FlightPath: Sendable {
                 let height = waypoint.height + (next.height - waypoint.height) * t + home
                 samples.append(Sample(along: along + length * t, ground: below, height: height, place: MKMapPoint(place),
                                       isOutside: height - below > ceiling || height - below < lowest,
-                                      ring: waypoint.ring == next.ring ? next.ring : nil))
+                                      pass: waypoint.pass == next.pass ? next.pass : nil))
             }
             along += length
         }

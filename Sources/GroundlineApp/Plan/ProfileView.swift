@@ -140,7 +140,7 @@ struct ProfileView: View {
         case .survey:
             let line = scale.y(path.sample(at: scale.along(point.x)).height)
             return abs(line - point.y) < 10 ? .survey : nil
-        case .orbit, nil:
+        case .orbit, .tower, .facade, nil:
             return nil
         }
     }

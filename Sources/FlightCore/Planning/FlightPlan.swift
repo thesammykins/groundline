@@ -23,16 +23,13 @@ public struct FlightPlan: Sendable, Codable, Equatable {
         guard let aircraft = Aircraft.all.first(where: { $0.id == aircraftID }) else {
             throw .invalid("\(aircraftID) is not a drone Groundline knows")
         }
-        let id = switch route {
-        case .orbit(let orbit): orbit.lens
-        case .survey(let survey): survey.lens ?? aircraft.wide.id
-        case .points: aircraft.wide.id
-        }
+        var id = route.subject?.lens ?? aircraft.wide.id
+        if case .survey(let survey) = route, let lens = survey.lens { id = lens }
         guard let lens = aircraft.lenses.first(where: { $0.id == id }) else {
             throw .invalid("\(aircraft.name) has no \(id) mm lens")
         }
-        if case .orbit(let orbit) = route {
-            return (aircraft, orbit.capture == .video ? Camera(filming: lens) : Camera(lens, lens.photoModes[0]))
+        if let subject = route.subject {
+            return (aircraft, subject.capture == .video ? Camera(filming: lens) : Camera(lens, lens.photoModes[0]))
         }
         guard let mode = lens.photoModes.first(where: { $0.megapixels == megapixels }) else {
             throw .invalid("The \(id) mm lens on \(aircraft.name) does not take \(megapixels) MP photos")
@@ -49,17 +46,24 @@ public struct FlightPlan: Sendable, Codable, Equatable {
         switch route {
         case .survey(let survey): return survey.area
         case .points(let route): return route.stops.map(\.place)
-        case .orbit(let orbit):
-            let frame = LocalFrame(origin: orbit.centre), reach = rings.map(\.radius).max() ?? orbit.size
-            return [0, 90, 180, 270].map { frame.coordinate(Point(0, reach).rotated(clockwise: $0)) }
+        case .orbit(let orbit): return places(around: orbit.centre)
+        case .tower(let tower): return places(around: tower.centre)
+        case .facade(let facade):
+            let out = passes.map(\.out).max() ?? 0
+            return [facade.left, facade.right, facade.place(along: -out, out: out), facade.place(along: facade.length + out, out: out)]
         }
     }
 
-    /// Limits away from an orbit's rings. The trips there and back, and Return to Home, also
-    /// have to clear the subject, which the ground data does not have.
+    private func places(around centre: Coordinate) -> [Coordinate] {
+        let frame = LocalFrame(origin: centre), out = passes.map(\.out).max() ?? 0
+        return [0, 90, 180, 270].map { frame.coordinate(Point(0, out).rotated(clockwise: $0)) }
+    }
+
+    /// Limits away from the passes around a subject. The trips there and back, and Return to
+    /// Home, also have to clear the subject, which the ground data does not have.
     public var tripLimits: Limits {
-        guard case .orbit(let orbit) = route else { return limits }
-        return Limits(ceiling: limits.ceiling, clearance: max(limits.clearance, orbit.height + 10))
+        guard let subject = route.subject else { return limits }
+        return Limits(ceiling: limits.ceiling, clearance: max(limits.clearance, subject.height + 10))
     }
 }
 
@@ -81,27 +85,61 @@ public struct Limits: Sendable, Codable, Equatable {
         return low...max(low, ceiling - source.margin - Site.tolerance)
     }
 
-    /// The same for a ring. Rings pass close to the subject, so they go under the clearance;
-    /// the pilot has to look for trees and wires there.
-    func ringHeights(over source: ElevationSource) -> ClosedRange<Double> {
-        let low = source.ringClearance + Site.tolerance
+    /// The same for a pass. Passes are close to the subject, so they go under the clearance;
+    /// the pilot has to look for trees, buildings and wires there.
+    public func passHeights(over source: ElevationSource) -> ClosedRange<Double> {
+        let low = source.passClearance + Site.tolerance
         return low...max(low, ceiling - source.margin - Site.tolerance)
     }
 
     /// The lowest a leg may get above the ground.
     public func lowest(from a: Waypoint, to b: Waypoint, over source: ElevationSource) -> Double {
-        if a.ring != nil, b.ring != nil { return source.ringClearance }
-        // Straight down beside a ring's first point, or up from its last.
-        guard a.ring != nil || b.ring != nil else { return clearance }
+        if a.pass != nil, b.pass != nil { return source.passClearance }
+        // Straight down beside a pass's first point, or up from its last.
+        guard a.pass != nil || b.pass != nil else { return clearance }
         let frame = LocalFrame(origin: a.place)
-        return frame.point(b.place).length < Site.beside + 0.5 ? source.ringClearance : clearance
+        return frame.point(b.place).length < Site.beside + 0.5 ? source.passClearance : clearance
     }
 }
 
 public enum Route: Sendable, Codable, Equatable {
     case survey(Survey)
     case orbit(Orbit)
+    case tower(Tower)
+    case facade(Facade)
     case points(PointRoute)
+
+    /// What the route goes close around, when it does.
+    public var subject: (any Subject)? {
+        get {
+            switch self {
+            case .orbit(let orbit): orbit
+            case .tower(let tower): tower
+            case .facade(let facade): facade
+            case .survey, .points: nil
+            }
+        }
+        set {
+            switch newValue {
+            case let orbit as Orbit: self = .orbit(orbit)
+            case let tower as Tower: self = .tower(tower)
+            case let facade as Facade: self = .facade(facade)
+            default: break
+            }
+        }
+    }
+}
+
+/// One thing flown close around in level passes, with the camera on it the whole way.
+public protocol Subject: Sendable {
+    /// Its top, above the ground at its middle.
+    var height: Double { get set }
+    /// What one pixel covers on it, in metres. The lens turns this into a distance.
+    var detail: Double { get set }
+    var lens: Lens.ID { get set }
+    var capture: Capture { get set }
+    /// The closest the camera may get to what it looks at, in metres.
+    var nearest: Double { get }
 }
 
 /// How the camera records a route. DJI Fly keeps this out of the mission, so the pilot sets it.
@@ -167,7 +205,7 @@ public struct Survey: Sendable, Codable, Equatable {
 /// Rings around a house, tank or statue, with the camera on the middle of it. All of them sit
 /// the same distance from there, so walls and roof get the same detail, apart from rings that
 /// are spread wider to take in the surroundings.
-public struct Orbit: Sendable, Codable, Equatable {
+public struct Orbit: Subject, Codable, Equatable {
     public struct Ring: Sendable, Codable, Equatable {
         /// Camera tilt: -90 is straight down, 0 is level. The steeper it is, the higher the ring.
         public var tilt: Double
@@ -183,10 +221,8 @@ public struct Orbit: Sendable, Codable, Equatable {
     public var centre: Coordinate
     /// From the middle of the subject to its edge, in metres.
     public var size: Double
-    /// Top of the subject, above the ground at its centre.
     public var height: Double
     public var rings: [Ring]
-    /// What one pixel covers on the subject, in metres. The lens turns this into a distance.
     public var detail: Double
     /// Photos around each ring. Unused for video.
     public var photosPerRing: Int
@@ -202,6 +238,86 @@ public struct Orbit: Sendable, Codable, Equatable {
         self.rings = rings
         self.detail = detail
         self.photosPerRing = photosPerRing
+        self.lens = lens
+        self.capture = capture
+    }
+}
+
+/// Level rings up a mast, chimney or silo, all with one camera tilt, and one more that looks
+/// down on its top.
+public struct Tower: Subject, Codable, Equatable {
+    public var centre: Coordinate
+    /// From the middle to the outside, in metres.
+    public var size: Double
+    public var height: Double
+    /// The lowest a ring may be, above the ground at the centre.
+    public var lowest: Double
+    public var detail: Double
+    /// Camera tilt: -90 is straight down, 0 is level.
+    public var tilt: Double
+    public var photosPerRing: Int
+    /// How much of a photo the ring above sees again.
+    public var overlap: Double
+    public var hasTopRing: Bool
+    public var lens: Lens.ID
+    public var capture: Capture
+
+    public init(centre: Coordinate, size: Double = 2, height: Double = 35, lowest: Double = 8, detail: Double = 0.005,
+                tilt: Double = -30, photosPerRing: Int = 45, overlap: Double = 0.6, hasTopRing: Bool = true,
+                lens: Lens.ID, capture: Capture = .timed) {
+        self.centre = centre
+        self.size = size
+        self.height = height
+        self.lowest = lowest
+        self.detail = detail
+        self.tilt = tilt
+        self.photosPerRing = photosPerRing
+        self.overlap = overlap
+        self.hasTopRing = hasTopRing
+        self.lens = lens
+        self.capture = capture
+    }
+}
+
+/// Level rows past one side of a building, a cliff or a bank.
+public struct Facade: Subject, Codable, Equatable {
+    /// Where the camera points. Each gets rows of its own.
+    public enum Look: String, Sendable, Codable, CaseIterable {
+        case straight
+        case down
+        case left
+        case right
+    }
+
+    /// The wall's two ends as the drone sees them, so swapping them puts it on the other side.
+    public var left: Coordinate
+    public var right: Coordinate
+    public var height: Double
+    /// The lowest a row may be, above the ground at the middle of the wall.
+    public var lowest: Double
+    public var detail: Double
+    public var looks: [Look]
+    /// Camera tilt of the rows that look down.
+    public var downTilt: Double
+    /// How much of a photo the next one along the row sees again.
+    public var overlapAlong: Double
+    /// How much of a photo the row above sees again.
+    public var overlapBetween: Double
+    public var lens: Lens.ID
+    public var capture: Capture
+
+    public init(left: Coordinate, right: Coordinate, height: Double = 14, lowest: Double = 8, detail: Double = 0.005,
+                looks: [Look] = [.straight, .down], downTilt: Double = -20, overlapAlong: Double = 0.8,
+                overlapBetween: Double = 0.8, lens: Lens.ID, capture: Capture = .timed) {
+        self.left = left
+        self.right = right
+        self.height = height
+        self.lowest = lowest
+        self.detail = detail
+        self.looks = looks
+        self.downTilt = downTilt
+        self.overlapAlong = overlapAlong
+        self.overlapBetween = overlapBetween
         self.lens = lens
         self.capture = capture
     }

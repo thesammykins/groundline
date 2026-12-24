@@ -20,7 +20,7 @@ final class MapCamera {
     func go(to rect: MKMapRect) { target = Target(rect: rect) }
 }
 
-/// The site from above. Corners, stops and the take-off point can all be dragged.
+/// The site from above. Corners, stops, subjects and the take-off point can all be dragged.
 struct FlightMap: View {
     let editor: PlanEditor
     let camera: MapCamera
@@ -172,7 +172,8 @@ private final class HandlesView: NSView {
     var scene = MapScene() { didSet { needsDisplay = true } }
     private let editor: PlanEditor
     private let map: MKMapView
-    private var drag: (handle: PlanEditor.Handle, moved: Bool)?
+    /// `offset` is from the pointer to the handle's own place.
+    private var drag: (handle: PlanEditor.Handle, offset: CGSize, moved: Bool)?
 
     init(editor: PlanEditor, map: MKMapView) {
         self.editor = editor
@@ -233,29 +234,48 @@ private final class HandlesView: NSView {
         case .points(let route):
             places += route.stops.enumerated().map { (.stop($0.offset), projection.point(MKMapPoint($0.element.place))) }
         case .orbit(let orbit):
-            let outline = outline(of: orbit, projection)
+            let outline = outline(of: orbit.centre, orbit.size, projection)
             places.append((.centre, CGPoint(x: outline.midX, y: outline.midY)))
             // Zoomed out, the two would sit on top of each other.
             if outline.width > 40 {
                 let out = outline.width / 2 * 0.5.squareRoot()
                 places.append((.edge, CGPoint(x: outline.midX + out, y: outline.midY + out)))
             }
+        case .tower(let tower):
+            places.append((.centre, projection.point(MKMapPoint(tower.centre))))
+        case .facade(let facade):
+            places += [(.left, projection.point(MKMapPoint(facade.left))), (.right, projection.point(MKMapPoint(facade.right)))]
         }
         return places
     }
 
-    /// The circle on the map around an orbit's subject.
-    private func outline(of orbit: Orbit, _ projection: Projection) -> CGRect {
-        let centre = projection.point(MKMapPoint(orbit.centre))
-        let edge = projection.point(MKMapPoint(LocalFrame(origin: orbit.centre).coordinate(Point(orbit.size, 0))))
-        return CGRect(x: centre.x, y: centre.y, width: 0, height: 0).insetBy(dx: centre.x - edge.x, dy: centre.x - edge.x)
+    /// The circle on the map around the subject of an orbit or tower.
+    private func outline(of centre: Coordinate, _ size: Double, _ projection: Projection) -> CGRect {
+        let middle = projection.point(MKMapPoint(centre))
+        let edge = projection.point(MKMapPoint(LocalFrame(origin: centre).coordinate(Point(size, 0))))
+        return CGRect(x: middle.x, y: middle.y, width: 0, height: 0).insetBy(dx: middle.x - edge.x, dy: middle.x - edge.x)
     }
 
     private func handle(at point: CGPoint) -> PlanEditor.Handle? {
         guard let projection else { return nil }
         let near = places(projection).map { (handle: $0.handle, distance: hypot($0.point.x - point.x, $0.point.y - point.y)) }
             .min { $0.distance < $1.distance }
-        return near.flatMap { $0.distance < 13 ? $0.handle : nil }
+        return near.flatMap { $0.distance < 13 ? $0.handle : nil } ?? line(at: point, projection)
+    }
+
+    /// A tower's rings, or a facade's rows or wall, which can be taken hold of anywhere along them.
+    private func line(at point: CGPoint, _ projection: Projection) -> PlanEditor.Handle? {
+        guard let out = editor.passes.first?.out, let place = projection.coordinate(point) else { return nil }
+        switch scene.plan?.route {
+        case .tower(let tower):
+            let ring = outline(of: tower.centre, out, projection)
+            return abs(hypot(point.x - ring.midX, point.y - ring.midY) - ring.width / 2) < 9 ? .passes : nil
+        case .facade(let facade):
+            let here = facade.position(of: place), scale = outline(of: facade.left, 1, projection).width / 2
+            if abs(here.out - out) * scale < 9, (-out...facade.length + out).contains(here.along) { return .passes }
+            return abs(here.out) * scale < 9 && (0...facade.length).contains(here.along) ? .wall : nil
+        default: return nil
+        }
     }
 
     /// Metres along the shown flight where its line passes under a point.
@@ -279,20 +299,28 @@ private final class HandlesView: NSView {
     override func magnify(with event: NSEvent) { map.magnify(with: event) }
 
     override func mouseDown(with event: NSEvent) {
-        guard let handle = handle(at: convert(event.locationInWindow, from: nil)) else { return }
+        let point = convert(event.locationInWindow, from: nil)
+        guard let handle = handle(at: point) else { return }
         window?.makeFirstResponder(self)
         editor.stop()
-        drag = (handle, false)
+        var offset = CGSize.zero
+        if handle == .wall, case .facade(let facade) = scene.plan?.route,
+           let middle = projection?.point(MKMapPoint(facade.place(along: facade.length / 2, out: 0))) {
+            offset = CGSize(width: middle.x - point.x, height: middle.y - point.y)
+        }
+        drag = (handle, offset, false)
         switch handle {
         case .corner(let index), .stop(let index): editor.selection = index
-        case .takeOff, .side, .centre, .edge: break
+        case .takeOff, .side, .centre, .edge, .left, .right, .wall, .passes: break
         }
         NSCursor.closedHand.set()
     }
 
     override func mouseDragged(with event: NSEvent) {
-        guard let current = drag, let place = projection?.coordinate(convert(event.locationInWindow, from: nil)) else { return }
-        drag = (editor.move(current.handle, to: place), true)
+        let point = convert(event.locationInWindow, from: nil)
+        guard let current = drag,
+              let place = projection?.coordinate(CGPoint(x: point.x + current.offset.width, y: point.y + current.offset.height)) else { return }
+        drag = (editor.move(current.handle, to: place), current.offset, true)
     }
 
     override func mouseUp(with event: NSEvent) {
@@ -305,8 +333,8 @@ private final class HandlesView: NSView {
         guard drag == nil else { return }
         let point = convert(event.locationInWindow, from: nil), isOverHandle = handle(at: point) != nil
         if isOverHandle { NSCursor.openHand.set() } else if editor.mode == .points { NSCursor.crosshair.set() } else { NSCursor.arrow.set() }
-        // An orbit has no profile to show the place in.
-        if !editor.isPlaying { editor.cursor = isOverHandle || editor.mode == .orbit ? nil : along(at: point) }
+        // Rings and rows have no profile to show the place in.
+        if !editor.isPlaying { editor.cursor = isOverHandle || editor.plan?.route.subject != nil ? nil : along(at: point) }
     }
 
     override func mouseExited(with event: NSEvent) {
@@ -340,7 +368,12 @@ private final class HandlesView: NSView {
         context.setLineJoin(.round)
         context.setLineCap(.round)
         let pen = Pen(context: context), accent = NSColor.controlAccentColor
-        if case .orbit(let orbit) = plan.route { drawRings(orbit, projection, pen) } else { drawFlight(plan, projection, pen) }
+        switch plan.route {
+        case .survey, .points: drawFlight(plan, projection, pen)
+        case .orbit(let orbit): drawPasses(around: CGPath(ellipseIn: outline(of: orbit.centre, orbit.size, projection), transform: nil), projection, pen)
+        case .tower(let tower): drawPasses(around: CGPath(ellipseIn: outline(of: tower.centre, tower.size, projection), transform: nil), projection, pen)
+        case .facade(let facade): draw(facade, projection, pen)
+        }
 
         for (handle, point) in places(projection) {
             switch handle {
@@ -360,8 +393,9 @@ private final class HandlesView: NSView {
             case .centre:
                 pen.dot(point, 7, .white, .black.withAlphaComponent(0.6))
                 pen.dot(point, 1.5, .black, .black)
-            case .edge:
+            case .edge, .left, .right:
                 pen.dot(point, 5.5, .white, .black.withAlphaComponent(0.6))
+            case .wall, .passes: break
             }
         }
         if let cursor = scene.cursor, let path = scene.path {
@@ -434,10 +468,33 @@ private final class HandlesView: NSView {
         }
     }
 
-    /// Every flight at once, because rings on different batteries belong together, with the
-    /// selected ring heavier.
-    private func drawRings(_ orbit: Orbit, _ projection: Projection, _ pen: Pen) {
-        let accent = NSColor.controlAccentColor, subject = CGPath(ellipseIn: outline(of: orbit, projection), transform: nil)
+    /// The wall seen from above, and what one of the selected row's photos covers of it.
+    private func draw(_ facade: Facade, _ projection: Projection, _ pen: Pen) {
+        func at(_ along: Double, _ out: Double) -> CGPoint { projection.point(MKMapPoint(facade.place(along: along, out: out))) }
+        let length = facade.length, thickness = 12 / max(outline(of: facade.left, 1, projection).width, 0.01)
+        let building = CGMutablePath(), face = CGMutablePath()
+        building.addLines(between: [at(0, 0), at(length, 0), at(length, -thickness), at(0, -thickness)])
+        building.closeSubpath()
+        face.addLines(between: [at(0, 0), at(length, 0)])
+        drawPasses(around: building, projection, pen)
+        if let index = scene.selection, editor.passes.indices.contains(index), let look = editor.passes[index].kind.look {
+            let row = editor.passes[index], turn = look.turn * .pi / 180, half = atan(row.coversAcross / 2 / row.distance)
+            let eye = length / 2 - row.out * tan(turn), photo = CGMutablePath()
+            photo.addLines(between: [at(eye, row.out)] + [turn - half, turn + half].map { at(eye + row.out * tan($0), 0) })
+            photo.closeSubpath()
+            pen.context.addPath(photo)
+            pen.context.setFillColor(NSColor.controlAccentColor.withAlphaComponent(0.3).cgColor)
+            pen.context.fillPath()
+            pen.dot(at(eye, row.out), 4.5, .controlAccentColor, .white)
+        }
+        pen.stroke(face, Pen.casing, 5)
+        pen.stroke(face, .white, 3)
+    }
+
+    /// Every flight at once, because rings or rows on different batteries belong together, with
+    /// the selected one heavier.
+    private func drawPasses(around subject: CGPath, _ projection: Projection, _ pen: Pen) {
+        let accent = NSColor.controlAccentColor
         pen.context.addPath(subject)
         pen.context.setFillColor(NSColor.white.withAlphaComponent(0.2).cgColor)
         pen.context.fillPath()
@@ -451,7 +508,7 @@ private final class HandlesView: NSView {
                 let leg = [points[i - 1], points[i]]
                 if path.samples[i].isOutside || path.samples[i - 1].isOutside {
                     outside.addLines(between: leg)
-                } else if let ring = path.samples[i].ring, ring == scene.selection {
+                } else if let pass = path.samples[i].pass, pass == scene.selection {
                     chosen.addLines(between: leg)
                 }
             }

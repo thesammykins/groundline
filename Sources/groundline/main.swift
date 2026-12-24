@@ -30,9 +30,9 @@ do {
             print(String(format: "lines on %.0f°, %.1f cm per pixel, a photo covers %.0f × %.0f m, %.1f m/s", survey.bearing, survey.pixel * 100,
                          survey.coversAcross, survey.coversAlong, survey.speed))
         }
-        for (index, ring) in plan.rings.enumerated() {
-            print(String(format: "ring %d: tilt %.0f°, %.0f m away, %.0f m out, %.0f m up, %.1f cm per pixel, %.1f m/s",
-                         index + 1, ring.tilt, ring.distance, ring.radius, ring.height, ring.pixel * 100, ring.speed))
+        for (index, pass) in plan.passes.enumerated() {
+            print(String(format: "%d: tilt %.0f°, %.0f m away, %.0f m out, %.0f m up, %.1f cm per pixel, %.1f m/s, %d photos",
+                         index + 1, pass.tilt, pass.distance, pass.out, pass.height, pass.pixel * 100, pass.speed, pass.photos))
         }
         let camera = mission.camera
         print("set in DJI Fly: \(camera.lens.zoom.formatted())x (\(camera.lens.id) mm), \(camera.capture.rawValue)"

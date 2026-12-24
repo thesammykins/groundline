@@ -62,8 +62,8 @@ public struct Waypoint: Sendable {
     public let action: CameraAction?
     /// Comes to rest here rather than flying through.
     public let stops: Bool
-    /// The orbit's ring this is part of.
-    public let ring: Int?
+    /// The ring or row this is part of.
+    public let pass: Int?
 }
 
 /// DJI Fly does one of these at a waypoint, never two.

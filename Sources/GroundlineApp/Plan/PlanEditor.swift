@@ -11,6 +11,8 @@ final class PlanEditor {
         case model = "3D Model"
         case points = "Points"
         case orbit = "Orbit"
+        case tower = "Tower"
+        case facade = "Facade"
     }
 
     /// Something that can be dragged on the map.
@@ -20,9 +22,15 @@ final class PlanEditor {
         /// The middle of the side after this corner. Dragging it makes a new corner.
         case side(Int)
         case stop(Int)
-        /// The middle of an orbit's subject, and its edge.
+        /// The middle of a subject with rings around it, and an orbit's edge.
         case centre
         case edge
+        /// The ends of a wall as the drone sees them, and all of it.
+        case left
+        case right
+        case wall
+        /// A tower's rings or a facade's rows, which move in and out together.
+        case passes
     }
 
     private(set) var plan: FlightPlan?
@@ -36,7 +44,7 @@ final class PlanEditor {
 
     /// Which flight the profile shows.
     var flight = 0
-    /// The selected corner, stop or ring.
+    /// The selected corner, stop, ring or row.
     var selection: Int?
     /// Metres along the flight, under the pointer or where Play has got to.
     var cursor: Double?
@@ -45,7 +53,8 @@ final class PlanEditor {
     @ObservationIgnored var onCommit: (FlightPlan) -> Void = { _ in }
     @ObservationIgnored private var lastSurvey: Survey?
     @ObservationIgnored private var lastPoints: PointRoute?
-    @ObservationIgnored private var lastOrbit: Orbit?
+    /// The last orbit, tower and facade.
+    @ObservationIgnored private var lastSubjects: [Mode: Route] = [:]
     /// The detail asked for when the limits last gave a survey a different one.
     @ObservationIgnored private var missed: (wanted: Double, got: Double)?
     /// The plan `mission` was worked out from.
@@ -61,6 +70,8 @@ final class PlanEditor {
         case .survey(let survey): survey.purpose == .map ? .map : .model
         case .points: .points
         case .orbit: .orbit
+        case .tower: .tower
+        case .facade: .facade
         case nil: nil
         }
     }
@@ -80,8 +91,8 @@ final class PlanEditor {
         guard new != plan else { return }
         let old = mode
         plan = new
-        if mode != old { selection = mode == .orbit ? 0 : nil }
-        if let count = new?.handleCount, let selection, selection >= count { self.selection = nil }
+        if mode != old { selection = new?.firstSelection }
+        fitSelection()
         update()
         loadGroundIfNeeded()
     }
@@ -101,8 +112,15 @@ final class PlanEditor {
         edit(&new)
         guard new != plan else { return }
         plan = new
+        fitSelection()
         cursor = nil
         update()
+    }
+
+    /// Rings and rows come and go as a subject's settings change, and one is always selected.
+    private func fitSelection() {
+        guard let plan, let selection, selection >= plan.handleCount else { return }
+        self.selection = plan.route.subject == nil ? nil : max(plan.handleCount - 1, 0)
     }
 
     func commit() {
@@ -118,7 +136,7 @@ final class PlanEditor {
         switch plan.route {
         case .survey(let survey): lastSurvey = survey
         case .points(let route): lastPoints = route
-        case .orbit(let orbit): lastOrbit = orbit
+        case .orbit, .tower, .facade: lastSubjects[mode!] = plan.route
         }
         stop()
         flight = 0
@@ -132,7 +150,7 @@ final class PlanEditor {
                 survey.purpose = purpose
                 plan.route = .survey(survey)
                 Self.fitCamera(&plan)
-                selection = nil
+                selection = plan.firstSelection
             case .points:
                 let survey = lastSurvey
                 plan.route = .points(lastPoints ?? PointRoute(stops: (survey?.area ?? Self.area(around: plan)).map {
@@ -140,13 +158,26 @@ final class PlanEditor {
                 }))
                 Self.fitCamera(&plan)
                 selection = plan.handleCount > 0 ? 0 : nil
-            case .orbit:
-                plan.route = .orbit(lastOrbit ?? Orbit(centre: Self.middle(of: plan), lens: 24))
+            case .orbit, .tower, .facade:
+                plan.route = lastSubjects[new] ?? Self.subject(new, for: plan, lowest: max(8, lowests.lowerBound))
                 Self.fitCamera(&plan)
-                selection = 0
+                selection = plan.firstSelection
             }
         }
         commit()
+    }
+
+    /// Something to start from in the middle of what the plan covers.
+    private static func subject(_ mode: Mode, for plan: FlightPlan, lowest: Double) -> Route {
+        let centre = middle(of: plan)
+        guard mode == .facade else {
+            return mode == .tower ? .tower(Tower(centre: centre, lowest: lowest, lens: 24)) : .orbit(Orbit(centre: centre, lens: 24))
+        }
+        // A wall that faces take-off.
+        let frame = LocalFrame(origin: centre), home = frame.point(plan.takeOff), away = hypot(home.x, home.y)
+        let side = away > 1 ? Point(home.y / away * 18, -home.x / away * 18) : Point(-18, 0)
+        return .facade(Facade(left: frame.coordinate(side), right: frame.coordinate(Point(-side.x, -side.y)),
+                               lowest: lowest, lens: 24))
     }
 
     /// The drone, with the lens a survey uses.
@@ -193,9 +224,10 @@ final class PlanEditor {
             lens = survey.lens.map(closest) ?? lens
             survey.lens = lens == aircraft.wide ? nil : lens.id
             plan.route = .survey(survey)
-        case .orbit(var orbit):
-            orbit.lens = closest(orbit.lens).id
-            plan.route = .orbit(orbit)
+        case .orbit, .tower, .facade:
+            guard var subject = plan.route.subject else { break }
+            subject.lens = closest(subject.lens).id
+            plan.route.subject = subject
         case .points: break
         }
         if !lens.photoModes.contains(where: { $0.megapixels == plan.megapixels }) { plan.megapixels = lens.photoModes[0].megapixels }
@@ -226,13 +258,41 @@ final class PlanEditor {
                 orbit.centre = place
                 plan.route = .orbit(orbit)
             case (.edge, .orbit(var orbit)):
-                let out = LocalFrame(origin: orbit.centre).point(place)
-                orbit.size = min(max(hypot(out.x, out.y).rounded(), 3), 30)
+                orbit.size = min(max(place.distance(from: orbit.centre).rounded(), 3), 30)
                 plan.route = .orbit(orbit)
+            case (.centre, .tower(var tower)):
+                tower.centre = place
+                plan.route = .tower(tower)
+            case (.passes, .tower(let tower)):
+                Self.setReach(place.distance(from: tower.centre) - tower.size, in: &plan)
+            case (.left, .facade(var facade)):
+                facade.left = Self.end(place, from: facade.right) ?? facade.left
+                plan.route = .facade(facade)
+            case (.right, .facade(var facade)):
+                facade.right = Self.end(place, from: facade.left) ?? facade.right
+                plan.route = .facade(facade)
+            case (.wall, .facade(var facade)):
+                let old = LocalFrame(origin: facade.place(along: facade.length / 2, out: 0)), new = LocalFrame(origin: place)
+                (facade.left, facade.right) = (new.coordinate(old.point(facade.left)), new.coordinate(old.point(facade.right)))
+                plan.route = .facade(facade)
+            case (.passes, .facade(var facade)):
+                let out = facade.position(of: place).out
+                // Pulled through the wall, the rows are on its other side.
+                if out < 0 { (facade.left, facade.right) = (facade.right, facade.left) }
+                plan.route = .facade(facade)
+                Self.setReach(abs(out), in: &plan)
             default: break
             }
         }
         return result
+    }
+
+    /// Where a wall's end lands: up to 150 m from the other, and nowhere closer than 4 m.
+    private static func end(_ place: Coordinate, from other: Coordinate) -> Coordinate? {
+        let frame = LocalFrame(origin: other), point = frame.point(place), length = hypot(point.x, point.y)
+        guard length >= 4 else { return nil }
+        let share = min(1, 150 / length)
+        return frame.coordinate(Point(point.x * share, point.y * share))
     }
 
     /// Adds a stop at the end, or between its neighbours when it lands on the flight line.
@@ -259,6 +319,7 @@ final class PlanEditor {
         return switch plan.route {
         case .survey(let survey): survey.area.count > 3
         case .orbit(let orbit): orbit.rings.count > 1
+        case .tower, .facade: false
         case .points: true
         }
     }
@@ -279,6 +340,7 @@ final class PlanEditor {
                 orbit.rings.remove(at: index)
                 plan.route = .orbit(orbit)
                 selection = min(index, orbit.rings.count - 1)
+            case .tower, .facade: break
             }
         }
         commit()
@@ -291,6 +353,8 @@ final class PlanEditor {
         case .survey(let survey) where survey.area.indices.contains(selection): (handle, place) = (.corner(selection), survey.area[selection])
         case .points(let route) where route.stops.indices.contains(selection): (handle, place) = (.stop(selection), route.stops[selection].place)
         case .orbit(let orbit): (handle, place) = (.centre, orbit.centre)
+        case .tower(let tower): (handle, place) = (.centre, tower.centre)
+        case .facade(let facade): (handle, place) = (.wall, facade.place(along: facade.length / 2, out: 0))
         default: return
         }
         _ = move(handle, to: LocalFrame(origin: place).coordinate(Point(east, north)))
@@ -332,28 +396,79 @@ final class PlanEditor {
         }
     }
 
-    // MARK: Orbits
+    // MARK: Subjects
 
-    /// Detail that can be asked for: what the limits allow a survey, or from as close as an
-    /// orbit may get out to 3 cm per pixel.
+    /// Detail that can be asked for: what the limits allow a survey, or from as close as the
+    /// drone may get to a subject.
     var details: ClosedRange<Double> {
         guard let plan, let pixel = plan.pixel(from: 1) else { return 0.004...0.03 }
-        if case .orbit(let orbit) = plan.route { return max(0.004, pixel * orbit.nearest)...0.03 }
-        return pixel * heights.lowerBound...pixel * heights.upperBound
+        guard let subject = plan.route.subject else { return pixel * heights.lowerBound...pixel * heights.upperBound }
+        return Self.details(of: subject, pixel)
     }
 
-    var rings: [RingShape] { plan?.rings ?? [] }
-
-    /// Tilts the camera, which moves the ring up or down.
-    func setTilt(_ tilt: Double, ofRing index: Int) {
-        changeOrbit { if $0.rings.indices.contains(index) { $0.rings[index].tilt = min(max(tilt.rounded(), -85), -5) } }
+    private static func details(of subject: any Subject, _ pixel: Double) -> ClosedRange<Double> {
+        let range = subject is Orbit ? 0.004...0.03 : 0.002...0.02
+        return max(range.lowerBound, pixel * subject.nearest)...range.upperBound
     }
 
-    /// Moves a wide ring by itself, and the others together.
+    /// The rings or rows around the subject.
+    var passes: [PassShape] { plan?.passes ?? [] }
+
+    /// Whether the camera's tilt can be set by pulling a ring or row.
+    func canTilt(_ index: Int) -> Bool { passes.indices.contains(index) && passes[index].kind != .top && passes[index].kind.look ?? .down == .down }
+
+    /// Tilts the camera, which moves the ring or row up or down. A tower's rings and a facade's rows share one tilt.
+    func setTilt(_ tilt: Double, ofPass index: Int) {
+        let tilt = tilt.rounded()
+        change(Orbit.self) { if $0.rings.indices.contains(index) { $0.rings[index].tilt = min(max(tilt, -85), -5) } }
+        change(Tower.self) { $0.tilt = min(max(tilt, -60), 0) }
+        change(Facade.self) { $0.downTilt = min(max(tilt, -45), -5) }
+    }
+
+    /// Moves a tower's rings or a facade's rows this far from the outside of it.
+    func setReach(_ reach: Double) { change { Self.setReach(reach, in: &$0) } }
+
+    private static func setReach(_ reach: Double, in plan: inout FlightPlan) {
+        guard var subject = plan.route.subject, let pixel = plan.pixel(from: 1) else { return }
+        let tilt = (subject as? Tower)?.tilt ?? 0, details = details(of: subject, pixel)
+        subject.detail = min(max((pixel * reach / cos(tilt * .pi / 180) * 10_000).rounded() / 10_000, details.lowerBound), details.upperBound)
+        plan.route.subject = subject
+    }
+
+    /// The lowest a tower's rings or a facade's rows may be set to, up to the top.
+    var lowests: ClosedRange<Double> {
+        let low = (plan?.limits ?? Limits()).passHeights(over: ground?.source ?? .lidar5m).lowerBound
+        return low...max(low, plan?.route.subject?.height ?? low)
+    }
+
+    func setLowest(_ height: Double) {
+        let lowest = min(max(height.rounded(), lowests.lowerBound), lowests.upperBound)
+        change(Tower.self) { $0.lowest = lowest }
+        change(Facade.self) { $0.lowest = lowest }
+    }
+
+    /// Whether a ring over the top of the tower fits under the ceiling.
+    var hasRoomForTopRing: Bool {
+        guard var plan, case .tower(var tower) = plan.route else { return false }
+        tower.hasTopRing = true
+        plan.route = .tower(tower)
+        return plan.passes.contains { $0.kind == .top }
+    }
+
+    /// Turns a facade's rows in one direction on or off. The last one stays.
+    func setLook(_ look: Facade.Look, _ isOn: Bool) {
+        change(Facade.self) { facade in
+            let looks = Facade.Look.allCases.filter { $0 == look ? isOn : facade.looks.contains($0) }
+            if !looks.isEmpty { facade.looks = looks }
+        }
+        selection = passes.firstIndex { $0.kind == .row(look) } ?? 0
+    }
+
+    /// Moves one of an orbit's wide rings by itself, and the others together.
     func setDistance(_ distance: Double, ofRing index: Int) {
-        guard rings.indices.contains(index) else { return }
-        let ring = rings[index], details = details
-        changeOrbit { orbit in
+        guard passes.indices.contains(index) else { return }
+        let ring = passes[index], details = details
+        change(Orbit.self) { orbit in
             if orbit.rings[index].spread > 1 {
                 orbit.rings[index].spread = min(max(orbit.rings[index].spread * distance / ring.distance, 1.2), 4)
             } else {
@@ -364,7 +479,7 @@ final class PlanEditor {
 
     /// Fills the widest gap between the tilts there are.
     func addRing() {
-        changeOrbit { orbit in
+        change(Orbit.self) { orbit in
             let tilts = ([-85, -5] + orbit.rings.filter { $0.spread == 1 }.map(\.tilt)).sorted()
             guard let gap = zip(tilts, tilts.dropFirst()).max(by: { $0.1 - $0.0 < $1.1 - $1.0 }) else { return }
             let new = Orbit.Ring(tilt: ((gap.0 + gap.1) / 2).rounded())
@@ -375,11 +490,20 @@ final class PlanEditor {
         commit()
     }
 
-    func changeOrbit(_ edit: (inout Orbit) -> Void) {
+    func changeSubject(_ edit: (inout any Subject) -> Void) {
         change { plan in
-            guard case .orbit(var orbit) = plan.route else { return }
-            edit(&orbit)
-            plan.route = .orbit(orbit)
+            guard var subject = plan.route.subject else { return }
+            edit(&subject)
+            plan.route.subject = subject
+        }
+    }
+
+    /// Does nothing when the plan's subject is of another kind.
+    func change<Kind: Subject>(_ kind: Kind.Type, _ edit: (inout Kind) -> Void) {
+        changeSubject { subject in
+            guard var known = subject as? Kind else { return }
+            edit(&known)
+            subject = known
         }
     }
 
@@ -400,7 +524,7 @@ final class PlanEditor {
                     if case .aboveGround(let height) = route.stops[index].height { route.stops[index].height = .aboveGround(fitted(height)) }
                 }
                 plan.route = .points(route)
-            case .orbit: break
+            case .orbit, .tower, .facade: break
             }
         }
         commit()
@@ -517,13 +641,35 @@ final class PlanEditor {
 }
 
 extension FlightPlan {
-    /// How many corners, stops or rings there are to select.
+    /// How many corners, stops, rings or rows there are to select.
     var handleCount: Int {
         switch route {
         case .survey(let survey): survey.area.count
         case .points(let route): route.stops.count
         case .orbit(let orbit): orbit.rings.count
+        case .tower, .facade: passes.count
         }
+    }
+
+    /// What a route opens with selected: one from the middle of a tower or facade shows the most.
+    var firstSelection: Int? {
+        switch route {
+        case .survey, .points: nil
+        case .orbit: 0
+        case .tower, .facade: handleCount / 2
+        }
+    }
+}
+
+extension PassShape.Kind {
+    var look: Facade.Look? { if case .row(let look) = self { look } else { nil } }
+}
+
+private extension Coordinate {
+    /// In metres.
+    func distance(from other: Coordinate) -> Double {
+        let point = LocalFrame(origin: other).point(self)
+        return hypot(point.x, point.y)
     }
 }
 
@@ -532,7 +678,8 @@ extension Route {
     var passName: String {
         switch self {
         case .survey: "line"
-        case .orbit: "ring"
+        case .orbit, .tower: "ring"
+        case .facade: "row"
         case .points: "leg"
         }
     }

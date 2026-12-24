@@ -17,6 +17,8 @@ struct PlanSettings: View {
                         case .survey(let survey): settings(survey)
                         case .points(let route): settings(route)
                         case .orbit(let orbit): settings(orbit)
+                        case .tower(let tower): settings(tower)
+                        case .facade(let facade): settings(facade)
                         }
                         limits(plan.limits)
                     }
@@ -49,8 +51,28 @@ struct PlanSettings: View {
         }
     }
 
-    /// Photo size only matters when the planner decides how far apart photos are. An orbit's
-    /// detail and spacing are set directly.
+    /// Lens, photos or video, and detail, which every subject has.
+    @ViewBuilder private func camera(_ subject: any Subject) -> some View {
+        lens(subject.lens) { lens in editor.changeSubject { $0.lens = lens } }
+        choice("Take", selection: subject.capture, from: [(.photos, "Photos"), (.timed, "Timed"), (.video, "Video")]) { capture in
+            editor.changeSubject { $0.capture = capture }
+        }
+    }
+
+    private func detail(_ subject: any Subject) -> some View {
+        let details = editor.details, detail = min(max(subject.detail, details.lowerBound), details.upperBound)
+        return slider("Detail", perPixel(detail), detail, in: details, step: 0.0001) { detail in editor.changeSubject { $0.detail = detail } }
+    }
+
+    private func photosPerRing(_ count: Int, change: @escaping (Int) -> Void) -> some View {
+        let choices = [36, 40, 45, 60, 72]  // Every 10° to every 5°.
+        let index = choices.indices.min { abs(choices[$0] - count) < abs(choices[$1] - count) } ?? 0
+        return slider("A photo every", "\((360 / Double(count)).formatted(.number.precision(.fractionLength(0))))°", Double(index),
+                      in: 0...Double(choices.count - 1)) { change(choices[Int($0)]) }
+    }
+
+    /// Photo size only matters when the planner decides how far apart photos are. A subject's
+    /// detail is set directly.
     @ViewBuilder private var photoSize: some View {
         if let modes = editor.camera?.lens.photoModes, modes.count > 1, let plan = editor.plan {
             menu("Size", selection: plan.megapixels, from: modes.map { ($0.megapixels, "\($0.megapixels) MP") }) { size in
@@ -102,20 +124,13 @@ struct PlanSettings: View {
     }
 
     @ViewBuilder private func settings(_ orbit: Orbit) -> some View {
-        lens(orbit.lens) { lens in editor.changeOrbit { $0.lens = lens } }
-        choice("Take", selection: orbit.capture, from: [(.photos, "Photos"), (.timed, "Timed"), (.video, "Video")]) { capture in
-            editor.changeOrbit { $0.capture = capture }
-        }
-        let details = editor.details, detail = min(max(orbit.detail, details.lowerBound), details.upperBound)
-        slider("Detail", perPixel(detail), detail, in: details, step: 0.0001) { detail in editor.changeOrbit { $0.detail = detail } }
+        camera(orbit)
+        detail(orbit)
         if orbit.capture != .video {
-            let choices = [36, 40, 45, 60, 72]  // Every 10° to every 5°.
-            let index = choices.indices.min { abs(choices[$0] - orbit.photosPerRing) < abs(choices[$1] - orbit.photosPerRing) } ?? 0
-            slider("A photo every", "\((360 / Double(orbit.photosPerRing)).formatted(.number.precision(.fractionLength(0))))°", Double(index),
-                   in: 0...Double(choices.count - 1)) { index in editor.changeOrbit { $0.photosPerRing = choices[Int(index)] } }
+            photosPerRing(orbit.photosPerRing) { count in editor.change(Orbit.self) { $0.photosPerRing = count } }
         }
-        if let index = editor.selection, editor.rings.indices.contains(index) {
-            let ring = editor.rings[index]
+        if let index = editor.selection, editor.passes.indices.contains(index) {
+            let ring = editor.passes[index]
             HStack(spacing: 12) {
                 Text("Ring \(index + 1)")
                 Spacer()
@@ -123,11 +138,49 @@ struct PlanSettings: View {
                 Button("Add Ring") { editor.addRing() }.disabled(orbit.rings.count > 6)
             }
             .buttonStyle(.borderless)
-            slider("Camera tilt", degrees(ring.tilt), ring.tilt.rounded(), in: -85 ... -5) { editor.setTilt($0, ofRing: index) }
+            slider("Camera tilt", degrees(ring.tilt), ring.tilt.rounded(), in: -85 ... -5) { editor.setTilt($0, ofPass: index) }
             VStack(spacing: 4) {
                 row("Distance", metres(ring.distance))
                 row(orbit.capture == .video ? "Frame covers" : "Photo covers", covers(ring.coversAcross, ring.coversAlong))
                 row("Speed", perSecond(ring.speed))
+            }
+        }
+    }
+
+    @ViewBuilder private func settings(_ tower: Tower) -> some View {
+        camera(tower)
+        detail(tower)
+        if tower.capture != .video {
+            photosPerRing(tower.photosPerRing) { count in editor.change(Tower.self) { $0.photosPerRing = count } }
+        }
+        slider("Overlap between rings", percent(tower.overlap), tower.overlap, in: 0.4...0.9, step: 0.05) { overlap in
+            editor.change(Tower.self) { $0.overlap = overlap }
+        }
+        slider("Camera tilt", degrees(tower.tilt), tower.tilt, in: -60...0) { tilt in editor.change(Tower.self) { $0.tilt = tilt } }
+        let hasRoom = editor.hasRoomForTopRing
+        toggle("Ring Over the Top", tower.hasTopRing && hasRoom) { isOn in editor.change(Tower.self) { $0.hasTopRing = isOn } }
+            .disabled(!hasRoom)
+    }
+
+    @ViewBuilder private func settings(_ facade: Facade) -> some View {
+        camera(facade)
+        HStack(spacing: 4) {
+            ForEach(Facade.Look.allCases, id: \.self) { look in
+                toggle(look.rawValue.capitalized, facade.looks.contains(look)) { editor.setLook(look, $0) }.toggleStyle(.button).fixedSize()
+            }
+        }
+        detail(facade)
+        if facade.capture != .video {
+            slider("Overlap along rows", percent(facade.overlapAlong), facade.overlapAlong, in: 0.6...0.9, step: 0.05) { overlap in
+                editor.change(Facade.self) { $0.overlapAlong = overlap }
+            }
+        }
+        slider("Overlap between rows", percent(facade.overlapBetween), facade.overlapBetween, in: 0.4...0.9, step: 0.05) { overlap in
+            editor.change(Facade.self) { $0.overlapBetween = overlap }
+        }
+        if facade.looks.contains(.down) {
+            slider("Down tilt", degrees(facade.downTilt), facade.downTilt, in: -45 ... -5) { tilt in
+                editor.change(Facade.self) { $0.downTilt = tilt }
             }
         }
     }
@@ -155,7 +208,20 @@ struct PlanSettings: View {
                     row("Speed", perSecond(shape.speed))
                 }
             }
+            // An orbit's rings differ, so it shows this for the selected one, with its settings.
+            if !(plan.route.subject is Orbit), let pass = editor.passes.first {
+                VStack(spacing: 4) {
+                    row("Distance", metres(pass.reach))
+                    row(mission.camera.capture == .video ? "Frame covers" : "Photo covers", covers(pass.coversAcross, pass.coversAlong))
+                    if case .tower = plan.route { row("Sky in photo", pass.sky > 0.005 ? percent(pass.sky) : "None") }
+                }
+            }
             VStack(spacing: 4) {
+                if !(plan.route.subject is Orbit), !editor.passes.isEmpty {
+                    let gap = zip(editor.passes, editor.passes.dropFirst()).filter { $0.kind == $1.kind }.map { $1.height - $0.height }.max()
+                    row("\(plan.route.passName.capitalized)s", "\(editor.passes.count)"
+                        + (gap.map { ", \($0.formatted(.number.precision(.fractionLength($0 < 9.95 ? 1 : 0)))) m apart" } ?? ""))
+                }
                 if mission.camera.capture != .video {
                     let photos = mission.flights.reduce(0) { $0 + ($1.photos ?? 0) }
                     let inTurns = mission.flights.reduce(0) { $0 + $1.timed.count(where: \.isInTurn) }
@@ -185,8 +251,11 @@ struct PlanSettings: View {
             if let index = blocked.first, let issue = mission.flights[index].check.blocking.first {
                 warning(mission.flights.count > 1 ? "Flight \(index + 1): \(issue.summary)" : issue.summary)
                 if blocked.count > 1 { warning("\(blocked.count) flights are blocked.") }
-            } else if let low = mission.lowRings(under: plan.limits.clearance) {
-                Text(low).fixedSize(horizontal: false, vertical: true)
+            } else {
+                if !(plan.route.subject is Orbit), let unseen = editor.passes.map(\.lowestSeen).min(), unseen > 0.5 {
+                    warning("The lowest \(metres(max(unseen, 1))) isn’t in any photo.")
+                }
+                if let low = mission.lowPasses(of: plan) { Text(low).fixedSize(horizontal: false, vertical: true) }
             }
         }
     }
@@ -263,13 +332,15 @@ struct PlanSettings: View {
 }
 
 extension Mission {
-    /// Says which rings go under the clearance, where only the pilot can check for trees and wires.
-    func lowRings(under clearance: Double) -> String? {
-        let low = Set(flights.flatMap(\.waypoints).filter { $0.aboveGround < clearance }.compactMap(\.ring)).sorted().map { $0 + 1 }
+    /// Says which rings or rows go under the clearance, where only the pilot can check for what the ground data leaves out.
+    func lowPasses(of plan: FlightPlan) -> String? {
+        let clearance = plan.limits.clearance, name = plan.route.passName.capitalized
+        let low = Set(flights.flatMap(\.waypoints).filter { $0.aboveGround < clearance }.compactMap(\.pass)).sorted().map { $0 + 1 }
         guard let first = low.first, let last = low.last else { return nil }
         let isRun = low.count > 2 && last - first == low.count - 1
-        let rings = isRun ? "Rings \(first) to \(last) fly" : low.count > 1 ? "Rings \(low.map(String.init).formatted(.list(type: .and))) fly" : "Ring \(first) flies"
-        return "\(rings) below \(metres(clearance)). The map has no trees or wires."
+        let passes = isRun ? "\(name)s \(first) to \(last) fly" : low.count > 1 ? "\(name)s \(low.map(String.init).formatted(.list(type: .and))) fly" : "\(name) \(first) flies"
+        let missing = if case .tower = plan.route { "trees, buildings, wires or guy ropes" } else { "trees, buildings or wires" }
+        return "\(passes) below \(metres(clearance)). The map has no \(missing)."
     }
 }
 
