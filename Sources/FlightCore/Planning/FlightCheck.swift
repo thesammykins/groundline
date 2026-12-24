@@ -119,4 +119,6 @@ public struct FlightCheck: Sendable {
         if waypoints.count > Self.waypointLimit { blocking.append(.tooManyWaypoints(waypoints.count)) }
         if minutes > plannedMinutes { blocking.append(.tooLong(minutes: minutes, limit: plannedMinutes)) }
     }
+
+    mutating func block(_ issues: [FlightIssue]) { blocking = issues + blocking }
 }

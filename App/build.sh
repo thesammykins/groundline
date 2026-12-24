@@ -7,7 +7,7 @@ app=App/build/Groundline.app icons=$(mktemp -d)/AppIcon.iconset
 rm -rf $app; mkdir -p $app/Contents/{MacOS,Resources} $icons
 cp $(swift build -c release --show-bin-path)/GroundlineApp $app/Contents/MacOS/Groundline
 cp App/Info.plist $app/Contents/
-cp App/Garden.jpg $app/Contents/Resources/
+cp App/Garden.jpg App/Credits.html $app/Contents/Resources/
 for size in 16 32 128 256 512; do
     sips -z $size $size App/AppIcon.png --out $icons/icon_${size}x$size.png >/dev/null
     sips -z $((size * 2)) $((size * 2)) App/AppIcon.png --out $icons/icon_${size}x$size@2x.png >/dev/null

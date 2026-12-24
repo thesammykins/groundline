@@ -8,16 +8,22 @@ let usage = """
                                              Replace a mission on the controller with a flight
     """
 
-func load(_ path: String) async throws -> (FlightPlan, Mission) {
+let support = URL.applicationSupportDirectory.appending(path: "Groundline")
+
+func load(_ path: String) async throws -> (FlightPlan, Mission, ZoneMap?) {
     let saved = try JSONDecoder().decode(SavedPlan.self, from: Data(contentsOf: URL(filePath: path)))
     guard let plan = saved.plan else { throw PlanError.invalid("There is no plan in this file yet") }
     let ground = saved.ground.flatMap { $0.covers([plan.takeOff] + plan.places) ? $0 : nil }
     let grid = if let ground { ground } else { try await Elevation.grid(takeOff: plan.takeOff, places: plan.places) }
-    return (plan, try Planner.mission(for: plan, over: grid))
+    var zones = saved.zones.flatMap { $0.covers([plan.takeOff] + plan.places) ? $0 : nil }
+    if zones == nil, let airspace = try? await AirspaceStore(file: support.appending(path: "Airspace.json")).airspace() {
+        zones = await .near([plan.takeOff] + plan.places, in: airspace)
+    }
+    return (plan, try Planner.mission(for: plan, over: grid, avoiding: zones), zones)
 }
 
 func controller() throws -> Controller {
-    try Controller(USBTransport(), backups: URL.applicationSupportDirectory.appending(path: "Groundline/Backups"))
+    try Controller(USBTransport(), backups: support.appending(path: "Backups"))
 }
 
 func m(_ value: Double) -> String { "\(Int(value.rounded())) m" }
@@ -26,7 +32,7 @@ do {
     let arguments = Array(CommandLine.arguments.dropFirst())
     switch arguments.first {
     case "plan" where arguments.count >= 2:
-        let (plan, mission) = try await load(arguments[1])
+        let (plan, mission, zones) = try await load(arguments[1])
         print("\(plan.name): \(mission.flights.count) flight\(mission.flights.count == 1 ? "" : "s"), ground from \(mission.elevation)")
         if let survey = mission.survey {
             print((survey.bearing.map { String(format: "lines on %.0f°, ", $0) } ?? "")
@@ -41,6 +47,11 @@ do {
         print("set in DJI Fly: \(camera.lens.zoom.formatted())x (\(camera.lens.id) mm), \(camera.capture.rawValue)"
             + (camera.capture == .video ? "" : ", \(camera.photo.megapixels) MP")
             + (camera.shutter.map { ", 1/\($0) s or faster" } ?? ""))
+        if let zones {
+            print("airspace map from \(zones.drawn.formatted(date: .abbreviated, time: .omitted))\(zones.hasParks ? "" : ", parks not checked")")
+            // The name in brackets is what goes in the plan's `approvals`.
+            for zone in zones.zones where mission.zones.contains(zone.id) { print("  passes through \(zone.name), \(zone.kind.rawValue) (\(zone.id))") }
+        } else { print("no-fly zones not checked") }
         for (index, flight) in mission.flights.enumerated() {
             let c = flight.check
             let turns = flight.timed.count { $0.isInTurn }
@@ -61,7 +72,7 @@ do {
             print(slot.id, slot.saved.map { $0.formatted(date: .abbreviated, time: .shortened) } ?? "no date", "\(slot.waypoints) points")
         }
     case "send" where arguments.count == 4:
-        let (_, mission) = try await load(arguments[1])
+        let (_, mission, _) = try await load(arguments[1])
         guard let number = Int(arguments[2]), mission.flights.indices.contains(number - 1) else {
             throw PlanError.invalid("There is no flight \(arguments[2])")
         }

@@ -1,44 +1,61 @@
 import Foundation
 
 /// A change that puts right what is wrong with a plan. Each has been planned again to make sure.
-public enum Fix: Sendable, Equatable {
-    /// Take off from here instead.
-    case takeOff(Coordinate)
-    /// Fly around only this much of a tower that is too tall.
-    case towerHeight(Double)
+public struct Fix: Sendable, Equatable {
+    public enum Kind: Sendable, Equatable {
+        /// Take off from somewhere else.
+        case takeOff
+        /// Fly around less of a tower that is too tall.
+        case towerHeight
+        /// Fly lower, under this many metres.
+        case stayUnder(Double)
+        /// Cut the area back to outside a zone.
+        case keepOut(Zone.Kind)
+    }
+
+    public let kind: Kind
+    /// The whole plan with the change made.
+    public let plan: FlightPlan
 }
 
 extension Planner {
-    /// Something that clears what stops the plan, or keeps Return to Home under the ceiling. Nil
-    /// when nothing is wrong or only the pilot can decide what to change.
-    public static func fix(for plan: FlightPlan, _ mission: Mission, over elevation: ElevationGrid) -> Fix? {
+    /// Whatever clears what stops the plan, or keeps Return to Home under the ceiling, the best first.
+    /// Empty when nothing is wrong or only the pilot can decide what to change.
+    public static func fixes(for plan: FlightPlan, _ mission: Mission, over elevation: ElevationGrid, avoiding zones: ZoneMap?) -> [Fix] {
         let blocking = mission.flights.flatMap(\.check.blocking)
+        if let closed = mission.closedZone {
+            let lower = closed.limit > 0 ? lowered(plan, under: closed.limit, over: elevation, avoiding: zones) : nil
+            return [lower, cutBack(plan, mission, over: elevation, avoiding: zones)].compactMap(\.self)
+        }
         if blocking.isEmpty ? mission.returnAboveGround > plan.limits.ceiling : blocking.allSatisfy(\.isBelowTakeOff) {
-            return betterTakeOff(for: plan, mission, over: elevation).map(Fix.takeOff)
+            return [betterTakeOff(for: plan, mission, over: elevation, avoiding: zones)].compactMap(\.self)
         }
         if case .tower(let tower) = plan.route, blocking.contains(where: \.isAboveCeiling) {
-            return tallestTower(tower, in: plan, over: elevation).map(Fix.towerHeight)
+            return [tallestTower(tower, in: plan, over: elevation, avoiding: zones)].compactMap(\.self)
         }
-        return nil
+        return []
     }
 
-    private static func tallestTower(_ tower: Tower, in plan: FlightPlan, over elevation: ElevationGrid) -> Double? {
+    private static func tallestTower(_ tower: Tower, in plan: FlightPlan, over elevation: ElevationGrid, avoiding zones: ZoneMap?) -> Fix? {
         let highest = plan.limits.passHeights(over: elevation.source).upperBound
         var plan = plan, tower = tower
         for height in stride(from: tower.height.rounded(.up) - 1, through: 3, by: -1) where !Task.isCancelled {
             tower.height = height
             tower.lowest = min(tower.lowest, height)
             plan.route = .tower(tower)
-            if plan.passes.allSatisfy({ $0.height <= highest }), let mission = try? mission(for: plan, over: elevation), mission.isReady { return height }
+            if plan.passes.allSatisfy({ $0.height <= highest }), let mission = try? mission(for: plan, over: elevation, avoiding: zones), mission.isReady {
+                return Fix(kind: .towerHeight, plan: plan)
+            }
         }
         return nil
     }
 
     /// The closest place where the whole route stays above take-off and the straight line home stays
     /// under the ceiling. Failing that, one that gets clearly closer to it.
-    private static func betterTakeOff(for plan: FlightPlan, _ mission: Mission, over elevation: ElevationGrid) -> Coordinate? {
+    private static func betterTakeOff(for plan: FlightPlan, _ mission: Mission, over elevation: ElevationGrid, avoiding zones: ZoneMap?,
+                                      mayNeedLowering: Bool = false) -> Fix? {
         guard let home = elevation.ground(at: plan.takeOff) else { return nil }
-        let frame = LocalFrame(origin: plan.takeOff)
+        let frame = LocalFrame(origin: plan.takeOff), check = ZoneCheck(plan, zones, over: elevation)
         // The first and last waypoints are above take-off, so they move with it.
         let route = mission.flights.flatMap { $0.waypoints.dropFirst().dropLast() }.map { (point: frame.point($0.place), height: $0.height + home) }
         let site = plan.places.map(frame.point) + [Point(0, 0)]
@@ -66,7 +83,8 @@ extension Planner {
             for y in stride(from: low.y, through: high.y, by: step) {
                 let spot = Point(x, y), place = frame.coordinate(spot)
                 // Only where there are heights all around, so moving there never needs a connection.
-                if let ground = elevation.ground(at: place), ground < lowest - 3, plan.isClear(place, by: max(6, across / 25)), elevation.covers([place]) {
+                if let ground = elevation.ground(at: place), ground < lowest - 3, plan.isClear(place, by: max(6, across / 25)), elevation.covers([place]),
+                   !check.isNear(place, room) {
                     spots.append(spot)
                 }
             }
@@ -75,9 +93,14 @@ extension Planner {
 
         /// Plans it again from there, because the trips there and back change too.
         func planned(from spot: Point) -> Mission? {
+            (try? Planner.mission(for: moved(to: spot).plan, over: elevation, avoiding: zones)).flatMap { mission in
+                mission.isReady || mayNeedLowering && mission.flights.flatMap(\.check.blocking).allSatisfy(\.isUnderLimit) ? mission : nil
+            }
+        }
+        func moved(to spot: Point) -> Fix {
             var plan = plan
             plan.takeOff = frame.coordinate(spot)
-            return (try? Planner.mission(for: plan, over: elevation)).flatMap { $0.isReady ? $0 : nil }
+            return Fix(kind: .takeOff, plan: plan)
         }
         var best: (spot: Point, height: Double)?, failed: [Point] = []
         for spot in spots {
@@ -86,18 +109,131 @@ extension Planner {
             let height = highestReturn(to: spot)
             if height < best?.height ?? .infinity { best = (spot, height) }
             guard height <= plan.limits.ceiling - 1 else { continue }
-            if let mission = planned(from: spot), mission.returnAboveGround <= plan.limits.ceiling { return frame.coordinate(spot) }
+            if let mission = planned(from: spot), mission.returnAboveGround <= plan.limits.ceiling { return moved(to: spot) }
             failed.append(spot)
             if failed.count > 5 { break }
         }
         guard let best, let better = planned(from: best.spot), !mission.isReady || better.returnAboveGround < mission.returnAboveGround * 0.85 else { return nil }
-        return frame.coordinate(best.spot)
+        return moved(to: best.spot)
+    }
+
+    // MARK: Zones
+
+    /// Metres to leave between a drone and a zone it has been moved out of.
+    private static let room = 25.0
+
+    /// The highest a survey or points can be flown, or the furthest out an orbit's rings can be, and stay under a zone's limit.
+    private static func lowered(_ plan: FlightPlan, under limit: Double, over elevation: ElevationGrid, avoiding zones: ZoneMap?) -> Fix? {
+        var plan = plan
+        func fits() -> Bool {
+            guard !Task.isCancelled, let mission = try? mission(for: plan, over: elevation, avoiding: zones) else { return false }
+            return !mission.flights.flatMap(\.check.blocking).contains { if case .inZone(_, limit, _) = $0 { true } else { false } }
+        }
+        switch plan.route {
+        case .survey(var survey):
+            let highest = min(survey.height, limit - elevation.source.margin).rounded(.down)
+            for height in stride(from: highest, through: plan.limits.heights(over: elevation.source).lowerBound, by: -1) {
+                survey.height = height
+                plan.route = .survey(survey)
+                if fits() { return Fix(kind: .stayUnder(limit), plan: plan) }
+            }
+        case .orbit(var orbit):
+            guard let pixel = plan.pixel(from: 1) else { return nil }
+            while orbit.detail > max(pixel * orbit.nearest, 0.004) {
+                orbit.detail = max(orbit.detail * 0.94, pixel * orbit.nearest, 0.004)
+                plan.route = .orbit(orbit)
+                if fits() { return Fix(kind: .stayUnder(limit), plan: plan) }
+            }
+        case .points(let points):
+            let highest = (limit - elevation.source.margin).rounded(.down)
+            for height in stride(from: highest, through: plan.limits.heights(over: elevation.source).lowerBound, by: -1) {
+                var lower = points
+                for index in lower.stops.indices {
+                    if case .aboveGround(let now) = lower.stops[index].height { lower.stops[index].height = .aboveGround(min(now, height)) }
+                }
+                plan.route = .points(lower)
+                if fits() { return Fix(kind: .stayUnder(limit), plan: plan) }
+            }
+        case .tower, .facade: break
+        }
+        return nil
+    }
+
+    /// Cuts an area along one straight line, so what is left can be flown without touching a zone.
+    /// Moves take-off as well when that is in the zone.
+    private static func cutBack(_ plan: FlightPlan, _ mission: Mission, over elevation: ElevationGrid, avoiding zones: ZoneMap?) -> Fix? {
+        guard case .survey(var survey) = plan.route, survey.purpose != .road, let closed = mission.closedZone else { return nil }
+        let blocking = mission.flights.flatMap(\.check.blocking)
+        // Something with a height limit may only need flying lower, which is offered next.
+        let wanted = Set(blocking.compactMap { if case .inZone(let zone, closed.limit, _) = $0 { zone.id } else { nil } })
+        let wasOtherwiseFine = blocking.allSatisfy(\.isInZone)
+        let frame = LocalFrame(origin: plan.takeOff), check = ZoneCheck(plan, zones, over: elevation), area = survey.area.map(frame.point)
+        let low = Point(area.map(\.x).min()! - 130, area.map(\.y).min()! - 130), high = Point(area.map(\.x).max()! + 130, area.map(\.y).max()! + 130)
+        let step = min(max(max(high.x - low.x, high.y - low.y) / 100, 6), 30)
+        var inside: [Point] = []
+        for x in stride(from: low.x, through: high.x, by: step) {
+            for y in stride(from: low.y, through: high.y, by: step) where check.isNear(frame.coordinate(Point(x, y)), 0, to: wanted) { inside.append(Point(x, y)) }
+        }
+
+        var new = plan
+        // Turns and the trips there and back can reach past the area, so cut deeper until they stay out too.
+        for gap in stride(from: room + 5, through: 220, by: 10) {
+            guard !Task.isCancelled, let left = cut(area, clearOf: inside, by: gap) else { return nil }
+            survey.area = left.map(frame.coordinate)
+            if survey.cross != nil { survey.cross = .init() }
+            new.route = .survey(survey)
+            guard var flown = try? Planner.mission(for: new, over: elevation, avoiding: zones) else { continue }
+            if check.isNear(new.takeOff, room, to: wanted) {
+                guard let moved = betterTakeOff(for: new, flown, over: elevation, avoiding: zones, mayNeedLowering: true),
+                      let again = try? Planner.mission(for: moved.plan, over: elevation, avoiding: zones) else { continue }
+                (new, flown) = (moved.plan, again)
+            }
+            guard flown.flights.flatMap(\.check.blocking).allSatisfy({ issue in
+                if case .inZone(_, let limit, _) = issue { limit > closed.limit } else { !wasOtherwiseFine }
+            }) else { continue }
+            if flown.flights.allSatisfy({ !comesNear($0) }) { return Fix(kind: .keepOut(closed.zone.kind), plan: new) }
+        }
+        return nil
+
+        func comesNear(_ flight: Flight) -> Bool {
+            zip(flight.waypoints, flight.waypoints.dropFirst()).contains { from, to in
+                let a = frame.point(from.place), b = frame.point(to.place), steps = max(1, Int(a.distance(to: b) / 10))
+                return (0...steps).contains { check.isNear(frame.coordinate(a + (b - a) * (Double($0) / Double(steps))), room, to: wanted) }
+            }
+        }
+    }
+
+    /// The biggest piece of an area on the open side of a straight line this far from every one of these points.
+    private static func cut(_ area: [Point], clearOf points: [Point], by gap: Double) -> [Point]? {
+        func size(_ area: [Point]) -> Double {
+            abs(zip(area, area.dropFirst() + area.prefix(1)).reduce(0) { $0 + $1.0.x * $1.1.y - $1.1.x * $1.0.y }) / 2
+        }
+        // Less than an eighth of it is not what was asked for.
+        var best = (size: size(area) * 0.12, area: [Point]?.none)
+        for bearing in stride(from: 0.0, to: 360, by: 3) {
+            let out = Point(0, 1).rotated(clockwise: bearing)
+            guard let line = points.map({ $0.x * out.x + $0.y * out.y }).max() else { return nil }
+            func side(_ p: Point) -> Double { p.x * out.x + p.y * out.y - line - gap }
+            var left: [Point] = []
+            for (a, b) in zip(area, area.dropFirst() + area.prefix(1)) {
+                if side(a) >= 0 { left.append(a) }
+                if (side(a) >= 0) != (side(b) >= 0) { left.append(a + (b - a) * (side(a) / (side(a) - side(b)))) }
+            }
+            if left.count > 2, size(left) > best.size { best = (size(left), left) }
+        }
+        guard let left = best.area else { return nil }
+        // Corners almost on top of each other are hard to drag.
+        let kept = left.indices.filter { left[$0].distance(to: left[($0 + left.count - 1) % left.count]) > 22 }.map { left[$0] }
+        return kept.count > 2 ? kept : left
     }
 }
 
 private extension FlightIssue {
     var isBelowTakeOff: Bool { if case .belowTakeOff = self { true } else { false } }
     var isAboveCeiling: Bool { if case .aboveCeiling = self { true } else { false } }
+    var isInZone: Bool { if case .inZone = self { true } else { false } }
+    /// In a zone that would be open to a lower flight.
+    var isUnderLimit: Bool { if case .inZone(_, let limit, _) = self { limit > 0 } else { false } }
 }
 
 private extension FlightPlan {

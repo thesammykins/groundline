@@ -238,7 +238,9 @@ struct PlanSettings: View {
         } else if let trouble {
             Text(trouble.text).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
             if editor.groundFailed { wide(Button { editor.loadGroundIfNeeded() } label: { filling("Try Again") }) }
-            if let fix = editor.fix {
+            if let zone = editor.mission?.closedZone?.zone {
+                ways(outOf: zone)
+            } else if let fix = editor.fixes?.first {
                 let button = Button { editor.apply(fix) } label: { filling(fix.title) }
                 if trouble.isBlocking { wide(button.buttonStyle(.borderedProminent)) } else { wide(button) }
             }
@@ -250,7 +252,69 @@ struct PlanSettings: View {
                 }
                 if let low = mission.lowPasses(of: plan) { Text(low).fixedSize(horizontal: false, vertical: true) }
             }
+        }
+        if !editor.isLoadingGround, !editor.groundFailed {
+            zoneNotes(plan)
+            airspaceMap(plan)
+        }
+        if trouble?.isBlocking != true {
             wide(Button(action: send) { filling("Send to Controller") }.buttonStyle(.borderedProminent).disabled(!editor.canSend))
+        }
+    }
+
+    /// Shown all at once, so nothing moves under the pointer.
+    @ViewBuilder private func ways(outOf zone: Zone) -> some View {
+        if let fixes = editor.fixes {
+            VStack(spacing: 8) {
+                ForEach(fixes.indices, id: \.self) { index in
+                    let button = Button { editor.apply(fixes[index]) } label: { filling(fixes[index].title) }
+                    if index == 0 { wide(button.buttonStyle(.borderedProminent)) } else { wide(button) }
+                }
+                let approve = Button { editor.setApproval(true, for: zone) } label: { filling(zone.approvalTitle) }
+                if fixes.isEmpty { wide(approve) }
+                if zone.kind == .restricted { Link("Check Times", destination: Zone.times) }
+                if !fixes.isEmpty { approve.buttonStyle(.plain).foregroundStyle(.secondary) }
+            }
+        }
+    }
+
+    /// What to know about zones the flight goes through that don't stop it.
+    @ViewBuilder private func zoneNotes(_ plan: FlightPlan) -> some View {
+        let closed = editor.mission?.closedZone?.zone.id
+        ForEach(editor.zones.filter { editor.mission?.zones.contains($0.id) == true && $0.id != closed }) { zone in
+            if plan.approvals.contains(zone.id) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text(zone.approval).fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 4)
+                    Button("Remove") { editor.setApproval(false, for: zone) }.buttonStyle(.borderless)
+                }
+            } else if zone.kind == .helipad, let away = zone.distance(from: plan) {
+                Text("The \(zone.name) helipad is \((away / 1000).formatted(.number.precision(.fractionLength(1)))) km away. If a helicopter comes, land.")
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if zone.kind == .airport, closed == nil {
+                Text("Only at 250 g or less, so not with the Plus battery.").fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    /// How far the airspace map can be relied on. It never says the sky is clear.
+    @ViewBuilder private func airspaceMap(_ plan: FlightPlan) -> some View {
+        if editor.isLoadingZones {
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text("Checking no-fly zones").foregroundStyle(.secondary)
+            }
+        } else if let map = editor.zoneMap, editor.knowsZones {
+            if !map.hasParks { Text("National parks haven’t been checked. Connect to the internet.").fixedSize(horizontal: false, vertical: true) }
+            if map.isOld {
+                Text("This airspace map is \(map.age) old, so zones may have changed." + (editor.couldNotUpdateZones ? " Connect to the internet to update it." : ""))
+                    .fixedSize(horizontal: false, vertical: true)
+                if !map.isFresh { wide(Button { editor.updateZones() } label: { filling("Update Map") }) }
+            } else if map.hasParks, map.zones(within: 1_000, of: [plan.takeOff] + plan.places).allSatisfy({ zone in !editor.zones.contains(zone) }) {
+                Text("No known zones here, on \(map.month) airspace map.").foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        } else {
+            Text("No-fly zones haven’t been checked. Connect to the internet.").fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -264,14 +328,21 @@ struct PlanSettings: View {
     private func trouble(in plan: FlightPlan) -> (text: String, isBlocking: Bool)? {
         if let problem = editor.problem { return (problem, true) }
         guard let mission = editor.mission else { return nil }
+        func on(_ batteries: [Int]) -> String {
+            let names = batteries.map { String($0 + 1) }.formatted(.list(type: .and))
+            return mission.flights.count > 1 ? " This is on \(batteries.count > 1 ? "batteries" : "battery") \(names)." : ""
+        }
+        if let closed = mission.closedZone {
+            let summary = FlightIssue.inZone(closed.zone, limit: closed.limit, isWhole: closed.isWhole).summary
+            return (summary + (closed.flights.count < mission.flights.count ? on(closed.flights) : ""), true)
+        }
         let blocked = mission.flights.indices.filter { !mission.flights[$0].check.blocking.isEmpty }
         if let first = blocked.first, let issue = mission.flights[first].check.blocking.first {
             if case .belowTakeOff = issue { return (issue.summary, true) }
             if case .aboveCeiling(_, let limit, _) = issue, case .tower = plan.route, let top = editor.passes.map(\.height).max(), top > limit {
                 return ("The top ring would be \(metres(top.rounded(.up))) above the ground. The limit here is \(metres(limit)).", true)
             }
-            let batteries = blocked.map { String($0 + 1) }.formatted(.list(type: .and))
-            return (issue.summary + (mission.flights.count > 1 ? " This is on \(blocked.count > 1 ? "batteries" : "battery") \(batteries)." : ""), true)
+            return (issue.summary + on(blocked), true)
         }
         guard mission.returnAboveGround > plan.limits.ceiling else { return nil }
         return ("Flying straight home would take the drone \(metres(mission.returnAboveGround)) above the ground. The limit is \(metres(plan.limits.ceiling)).", false)
@@ -382,12 +453,13 @@ private struct DetailPicture: View {
     }
 }
 
-private extension Fix {
-    var title: String {
-        switch self {
-        case .takeOff: "Move Take-off"
-        case .towerHeight: "Lower the Top"
-        }
+private extension Zone {
+    /// From the middle of a helipad to the middle of what the plan covers.
+    func distance(from plan: FlightPlan) -> Double? {
+        guard case .around(let lines, _) = shape, let pad = lines.first?.first else { return nil }
+        let points = plan.places.map(LocalFrame(origin: pad).point)
+        guard !points.isEmpty else { return nil }
+        return hypot(points.map(\.x).reduce(0, +), points.map(\.y).reduce(0, +)) / Double(points.count)
     }
 }
 

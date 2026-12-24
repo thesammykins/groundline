@@ -31,9 +31,9 @@ swift run groundline send site.json 1 <mission>  # replace a mission with flight
 - **Every flight starts and ends above take-off.** DJI Fly climbs straight up to the first waypoint's height. If that
   waypoint is up a hill, the climb alone can break the ceiling.
 - **Return to Home flies a straight line**, not the route. `FlightCheck.returnAboveGround` says how high that gets.
-- **`Planner.fix` only offers what it has planned again.** It moves take-off to lower ground, or flies less of a tower that is too
-  tall. On a steep hill no take-off point may keep Return to Home under the ceiling. Then it offers the best one if that is at
-  least 15% lower, and the warning stays.
+- **`Planner.fixes` only offers what it has planned again.** It moves take-off to lower ground, flies less of a tower that is too
+  tall, flies lower in a zone with a height limit, or cuts an area back to 25 m outside a zone. On a steep hill no take-off point
+  may keep Return to Home under the ceiling. Then it offers the best one if that is at least 15% lower, and the warning stays.
 - **DJI Fly does not write the format DJI documents.** It uses the `uav.com` namespace, one photo per waypoint and
   `parallel` action groups. A camera tilt and a photo at the same waypoint give a photo at the wrong angle.
 - **DJI Fly has no import.** It only lists missions it made, so `Controller` replaces the file of one of those, after backing
@@ -71,11 +71,49 @@ Both datasets are from Geoscience Australia, so Groundline works in Australia on
 | 5 m LiDAR | It covers the whole site | 2 m |
 | 30 m radar | LiDAR has any gap | 10 m (90% of tested heights are within 9.8 m) |
 
-- A plan's file keeps the heights it was planned over (`SavedPlan`), so it opens, changes and sends without a connection.
-  Nothing on the site can move more than about 50 m outside the area it covered, because that needs new heights. Files from
-  before this get theirs the next time they open with a connection. The satellite picture is Apple's and is not kept.
+- A plan's file keeps the heights it was planned over and the zones near it (`SavedPlan`), so it opens, changes and sends
+  without a connection. Nothing on the site can move more than about 50 m outside the area it covered, because that needs new
+  heights. Files from before this get theirs the next time they open with a connection. The satellite picture is Apple's and is
+  not kept.
 - The LiDAR service returns 0 m where it has no data, right beside real hills.
 - The LiDAR service can take 1 second or 30 for the same request.
 - Requests must line up with a dataset's own grid. Otherwise the service shifts heights by up to half a cell, which was
   24 m on a steep hill.
 - Neither has trees, buildings or wires. The clearance setting has to cover those.
+
+## No-fly zones
+
+A flight that enters a zone it can't be in stops with a way out, and `MissionFile` won't write it. The pilot can say they have
+approval, which goes in the plan's `approvals` and lasts until they remove it. `ZoneCheck` holds every 2 m of a route against the
+zones.
+
+| Zone | Shape | Closed to |
+| --- | --- | --- |
+| Controlled airport | 5,556 m around each runway | Every drone, except that a Mini may fly under 45 m |
+| Its approaches | 1 km wide to 2 km past each runway end, and a wedge 15° to each side out to 7 km | Every drone |
+| Far approach | The same wedge from 7 to 8.5 km | Drones over 90 m |
+| Restricted area | As published, from its lower limit up | Every drone while it is in use |
+| Park | As published | Drones without a permit, where the agency asks for one |
+| Helipad | 1,389 m around it | None. The pilot is told to land if a helicopter comes |
+
+The airport shapes follow Attachment C of CASA's RPAS Platform Operating Rules, 4.1. The 2 m and 10 m kept clear of the ceiling
+are kept clear of the 45 m and 90 m limits too.
+
+| Data | From | Asked for |
+| --- | --- | --- |
+| Restricted areas and control zones | OpenAIP, kept by volunteers, CC BY-NC 4.0 | Weekly |
+| Runways, towers and helipads | OurAirports, public domain | Weekly |
+| Parks | CAPAD 2024, from the Australian Government, CC BY 4.0 | For each site |
+
+- **This is not the official airspace data**, which Airservices Australia sells. OpenAIP does not allow commercial use, so selling
+  Groundline would need another source. The app shows the age of the map once it is over 6 months old.
+- **No warning does not mean no rule.** Airports without a tower, danger areas and temporary bans are not in the zones. Neither
+  are airport boundaries, which a Mini may not cross at any height. The send sheet asks the pilot to look the spot up in ok2fly
+  on the day.
+- The app knows no tower's hours, so it closes an airport's zones day and night.
+- Neither source knows every tower. An airport counts as controlled when OurAirports lists a tower frequency, or when it has the
+  longest runway in a control zone that reaches the ground.
+- Queensland allows drones up to 2 kg in its parks and Western Australia needs no approval, so theirs are left out. `Parks` has
+  the other states' rules, which come from each agency's own pages.
+- Return to Home flies a straight line, and only its height is checked. It can cross a zone that the route goes around.
+- The airspace map is in `~/Library/Application Support/Groundline/Airspace.json`.

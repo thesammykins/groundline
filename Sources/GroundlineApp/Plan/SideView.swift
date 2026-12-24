@@ -150,6 +150,8 @@ private struct SideScene {
     let selection: Int?
     /// The rings or rows on the battery being shown.
     let shown: Set<Int>
+    /// The rings or rows that go somewhere the drone can't.
+    let closed: Set<Int>
     /// Where the drone is under the pointer or in Play: metres out, and height in the same datum as `ground`.
     let drone: (out: Double, height: Double)?
     let limits: Limits
@@ -182,6 +184,7 @@ private struct SideScene {
         selection = editor.selection
         limits = plan.limits
         shown = Set(editor.path?.samples.compactMap(\.pass) ?? [])
+        closed = Set(editor.paths.flatMap(\.samples).filter(\.isInZone).compactMap(\.pass))
         drone = editor.cursor.flatMap { cursor in editor.path?.sample(at: cursor) }.flatMap { here in
             guard let place = try? Coordinate(latitude: here.place.coordinate.latitude, longitude: here.place.coordinate.longitude) else { return nil }
             if let facade = subject as? Facade { return (facade.position(of: place).out, here.height) }
@@ -387,7 +390,7 @@ private struct SideCanvas: View, Animatable {
         for index in scene.order {
             let pass = scene.passes[index], isSelected = index == scene.selection
             let isOther = pass.kind.look != chosen || !scene.shown.isEmpty && !scene.shown.contains(index)
-            let ink = pass.height > scene.heights.upperBound ? Color.red : isOther ? .secondary : .accentColor
+            let ink = pass.height > scene.heights.upperBound || scene.closed.contains(index) ? Color.red : isOther ? .secondary : .accentColor
             let ends = scene.sides(pass).map { scene.end(of: pass, $0, fit, size) }
             if ends.count > 1 {
                 context.stroke(Path { $0.addLines(ends) }, with: .color(ink.opacity(isSelected ? 1 : 0.55)), lineWidth: isSelected ? 2 : 1)

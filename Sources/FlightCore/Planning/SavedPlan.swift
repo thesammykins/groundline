@@ -1,24 +1,29 @@
 import Foundation
 
-/// A plan as it is saved: with the ground it was worked out over, so it opens without a connection.
-/// The ground sits beside the plan's own keys, so files with and without it open in any version.
+/// A plan as it is saved: with the ground it was worked out over and the zones near it, so it opens
+/// without a connection. They sit beside the plan's own keys, so files with and without them open in any version.
 public struct SavedPlan: Sendable, Codable {
     /// Nil until a place has been picked.
     public let plan: FlightPlan?
     /// Nil until the heights have come, and in files from before they were kept.
     public let ground: ElevationGrid?
+    /// Nil until the zones have been looked up, and in files from before they were.
+    public let zones: ZoneMap?
 
-    private enum CodingKeys: CodingKey { case ground }
+    private enum CodingKeys: CodingKey { case ground, zones }
 
-    public init(plan: FlightPlan?, ground: ElevationGrid?) {
+    public init(plan: FlightPlan?, ground: ElevationGrid?, zones: ZoneMap?) {
         self.plan = plan
         self.ground = ground
+        self.zones = zones
     }
 
     public init(from decoder: any Decoder) throws {
         plan = try FlightPlan?(from: decoder)
-        // Damaged heights are asked for again. They should not keep a plan from opening.
-        ground = plan == nil ? nil : try? decoder.container(keyedBy: CodingKeys.self).decodeIfPresent(ElevationGrid.self, forKey: .ground)
+        // Damaged heights or zones are asked for again. They should not keep a plan from opening.
+        let values = plan == nil ? nil : try? decoder.container(keyedBy: CodingKeys.self)
+        ground = try? values?.decodeIfPresent(ElevationGrid.self, forKey: .ground)
+        zones = try? values?.decodeIfPresent(ZoneMap.self, forKey: .zones)
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -26,5 +31,6 @@ public struct SavedPlan: Sendable, Codable {
         guard plan != nil else { return }
         var values = encoder.container(keyedBy: CodingKeys.self)
         try values.encodeIfPresent(ground, forKey: .ground)
+        try values.encodeIfPresent(zones, forKey: .zones)
     }
 }

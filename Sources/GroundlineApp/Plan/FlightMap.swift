@@ -31,7 +31,7 @@ struct FlightMap: View {
         MapCanvas(editor: editor, camera: camera, ground: editor.ground, target: camera.target, scene: MapScene(
             plan: editor.plan, survey: editor.mission?.survey, paths: editor.paths, flight: editor.flight,
             selection: editor.selection, cursor: editor.cursor, drawn: editor.drawn, takeOff: editor.glidingTakeOff ?? editor.plan?.takeOff,
-            wayHome: editor.wayHome))
+            wayHome: editor.wayHome, zones: editor.zones))
     }
 }
 
@@ -47,6 +47,7 @@ private struct MapScene {
     var takeOff: Coordinate?
     /// The straight line home, when it goes over the ceiling.
     var wayHome: (start: Coordinate, aboveGround: Double)?
+    var zones: [Zone] = []
 
     var path: FlightPath? { paths.isEmpty ? nil : paths[min(flight, paths.count - 1)] }
 }
@@ -89,7 +90,6 @@ private final class MapCoordinator: NSObject, MKMapViewDelegate {
         map.isRotateEnabled = false
         map.isPitchEnabled = false
         map.showsScale = true
-        map.showsZoomControls = true
         map.delegate = self
         map.addGestureRecognizer(NSClickGestureRecognizer(target: self, action: #selector(clicked)))
         for view in [map, handles] {
@@ -97,6 +97,13 @@ private final class MapCoordinator: NSObject, MKMapViewDelegate {
             view.autoresizingMask = [.width, .height]
             container.addSubview(view)
         }
+        // The map's own would have the zones drawn over it.
+        let zoom = MKZoomControl(mapView: map)
+        zoom.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(zoom)
+        NSLayoutConstraint.activate([
+            zoom.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -10), zoom.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -10),
+        ])
         container.onLayout = { [weak self] in self?.goIfPossible(animated: false) }
         destination = MKMapRect(around: [
             CLLocationCoordinate2D(latitude: -10, longitude: 112), CLLocationCoordinate2D(latitude: -44, longitude: 154),
@@ -154,6 +161,8 @@ private final class MapCoordinator: NSObject, MKMapViewDelegate {
         handles.clickedMap(at: recogniser.location(in: handles))
     }
 
+    func mapView(_ mapView: MKMapView, regionDidChangeAnimated animated: Bool) { handles.moveLabels() }
+
     func mapViewDidChangeVisibleRegion(_ mapView: MKMapView) {
         handles.needsDisplay = true
         let rect = mapView.visibleMapRect, centre = mapView.centerCoordinate
@@ -183,7 +192,18 @@ private final class MapContainer: NSView {
 /// Draws the plan over the map and takes the pointer only where there is something to drag,
 /// so everywhere else the map still pans and zooms.
 private final class HandlesView: NSView {
-    var scene = MapScene() { didSet { needsDisplay = true } }
+    var scene = MapScene() {
+        didSet {
+            needsDisplay = true
+            if scene.zones != oldValue.zones { zones = scene.zones.compactMap(ZoneArt.init) }
+            // A new route can run over a name, but names that jump about in a drag are worse.
+            if drag == nil, scene.zones != oldValue.zones || scene.paths.count != oldValue.paths.count || scene.path?.length != oldValue.path?.length { areLabelsPlaced = false }
+        }
+    }
+    private var zones: [ZoneArt] = []
+    /// Where each zone's name starts. They move with the map and are placed again once it stops.
+    private var labels: [Zone.ID: MKMapPoint] = [:]
+    private var areLabelsPlaced = false
     private let editor: PlanEditor
     private let map: MKMapView
     /// `offset` is from the pointer to the handle's own place.
@@ -216,8 +236,9 @@ private final class HandlesView: NSView {
         func point(_ p: MKMapPoint) -> CGPoint {
             CGPoint(x: offset.x + (p.x - origin.x) * scale, y: offset.y + (p.y - origin.y) * scale)
         }
+        func place(_ p: CGPoint) -> MKMapPoint { MKMapPoint(x: origin.x + (p.x - offset.x) / scale, y: origin.y + (p.y - offset.y) / scale) }
         func coordinate(_ p: CGPoint) -> Coordinate? {
-            let place = MKMapPoint(x: origin.x + (p.x - offset.x) / scale, y: origin.y + (p.y - offset.y) / scale).coordinate
+            let place = place(p).coordinate
             return try? Coordinate(latitude: place.latitude, longitude: place.longitude)
         }
     }
@@ -378,11 +399,17 @@ private final class HandlesView: NSView {
 
     // MARK: Drawing
 
+    func moveLabels() {
+        areLabelsPlaced = false
+        needsDisplay = true
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         guard let context = NSGraphicsContext.current?.cgContext, let projection, let plan = scene.plan else { return }
         context.setLineJoin(.round)
         context.setLineCap(.round)
         let pen = Pen(context: context), accent = NSColor.controlAccentColor
+        drawZones(plan, projection, pen)
         switch plan.route {
         case .survey, .points:
             drawFlight(plan, projection, pen)
@@ -421,6 +448,72 @@ private final class HandlesView: NSView {
         if let cursor = scene.cursor, let path = scene.path {
             let here = path.sample(at: cursor)
             pen.dot(projection.point(here.place), 5.5, here.isOnCross ? .systemOrange : accent, .white, width: 2)
+        }
+    }
+
+    /// Hatched in red where the drone can't go. White is only to know about: a helipad, or a zone the pilot has approval for.
+    private func drawZones(_ plan: FlightPlan, _ projection: Projection, _ pen: Pen) {
+        let context = pen.context
+        let shown = zones.compactMap { art -> (art: ZoneArt, outline: CGPath)? in
+            guard let outline = art.outline(at: projection.point(art.origin), scale: projection.scale), outline.boundingBox.intersects(bounds) else { return nil }
+            return (art, outline)
+        }
+        for (art, outline) in shown {
+            let isHelipad = art.zone.kind == .helipad, isOpen = isHelipad || plan.approvals.contains(art.zone.id), ink = isOpen ? NSColor.white : .systemRed
+            if !isHelipad {
+                context.saveGState()
+                context.addPath(outline)
+                context.clip()
+                context.setFillColor(ink.withAlphaComponent(isOpen ? 0.05 : 0.12).cgColor)
+                context.fill(bounds)
+                // The lines stay where they are on the ground as the map moves.
+                let place = projection.point(art.origin), gap = 9.0, hatch = CGMutablePath()
+                for x in stride(from: (place.x + place.y - bounds.height).truncatingRemainder(dividingBy: gap) - bounds.height, to: bounds.width, by: gap) {
+                    hatch.move(to: CGPoint(x: x, y: bounds.height))
+                    hatch.addLine(to: CGPoint(x: x + bounds.height, y: 0))
+                }
+                pen.stroke(hatch, ink.withAlphaComponent(isOpen ? 0.2 : 0.4), 1)
+                context.restoreGState()
+            }
+            pen.stroke(outline, Pen.casing, 3.5)
+            if isHelipad { context.setLineDash(phase: 0, lengths: [1, 5]) }
+            pen.stroke(outline, ink, isHelipad ? 2 : 1.5)
+            context.setLineDash(phase: 0, lengths: [])
+        }
+        if !areLabelsPlaced { placeLabels(shown, plan, projection) }
+        for (art, _) in shown {
+            guard let place = labels[art.zone.id].map(projection.point) else { continue }
+            for (index, text) in art.label.enumerated() {
+                draw(text, at: CGPoint(x: place.x, y: place.y + 8 + Double(index) * 15), size: 12, .white, centred: false)
+            }
+        }
+    }
+
+    /// Finds each zone's name the spot inside it that is furthest from the route, the corners and other names.
+    private func placeLabels(_ shown: [(art: ZoneArt, outline: CGPath)], _ plan: FlightPlan, _ projection: Projection) {
+        areLabelsPlaced = true
+        labels = [:]
+        let count = scene.paths.reduce(0) { $0 + $1.samples.count }, some = max(count / 250, 1), takeOff = projection.point(MKMapPoint(plan.takeOff))
+        var busy = scene.paths.flatMap(\.samples).enumerated().filter { $0.offset % some == 0 }.map { projection.point($0.element.place) }
+        busy += places(projection).map(\.point) + [CGPoint(x: takeOff.x + 55, y: takeOff.y)]
+        for (art, outline) in shown {
+            let width = art.label.map { NSAttributedString(string: $0, attributes: [.font: NSFont.systemFont(ofSize: 12)]).size().width }.max() ?? 0
+            let height = 15.0 * Double(art.label.count)
+            var best = (room: 6.0, spot: CGPoint?.none)
+            for x in stride(from: 10.0, to: bounds.width - width - 10, by: 16) {
+                for y in stride(from: 40.0, to: bounds.height - height - 30, by: 12) {
+                    var room = 90.0
+                    for point in busy where room > best.room {
+                        room = min(room, hypot(max(x - point.x, 0, point.x - x - width), max(y - point.y, 0, point.y - y - height)))
+                    }
+                    guard room > best.room else { continue }
+                    let corners = [CGPoint(x: x - 4, y: y), CGPoint(x: x + width + 4, y: y), CGPoint(x: x - 4, y: y + height), CGPoint(x: x + width + 4, y: y + height)]
+                    if corners.allSatisfy({ outline.contains($0) }) { best = (room, CGPoint(x: x, y: y)) }
+                }
+            }
+            guard let spot = best.spot else { continue }
+            labels[art.zone.id] = projection.place(spot)
+            busy += stride(from: 0, through: width, by: 20).flatMap { x in [CGPoint(x: spot.x + x, y: spot.y), CGPoint(x: spot.x + x, y: spot.y + height)] }
         }
     }
 
@@ -496,18 +589,19 @@ private final class HandlesView: NSView {
             pen.stroke(whole, accent, 2)
             return
         }
-        for i in path.samples.indices.dropFirst() where path.samples[i].isOutside || path.samples[i - 1].isOutside {
+        for i in path.samples.indices.dropFirst() where path.samples[i].isWrong || path.samples[i - 1].isWrong {
             outside.addLines(between: [points[i - 1], points[i]])
         }
         pen.stroke(whole, Pen.casing, 4)
         pen.stroke(whole, accent, 2)
         pen.stroke(cross(of: path), .systemOrange, 2)
         pen.stroke(outside, .systemRed, 2.5)
-        for photo in path.timed { pen.dot(projection.point(photo.place), 1.5, .white, colour(photo.isOnCross), width: 1) }
+        for photo in path.timed { pen.dot(projection.point(photo.place), 1.5, .white, photo.isInZone ? .systemRed : colour(photo.isOnCross), width: 1) }
         for mark in path.marks {
+            let colour = path.sample(at: mark.along).isInZone ? .systemRed : colour(mark.isOnCross)
             switch mark.kind {
-            case .photo: pen.dot(projection.point(mark.place), 1.5, .white, colour(mark.isOnCross), width: 1)
-            case .added: pen.dot(projection.point(mark.place), 2.5, .white, colour(mark.isOnCross))
+            case .photo: pen.dot(projection.point(mark.place), 1.5, .white, colour, width: 1)
+            case .added: pen.dot(projection.point(mark.place), 2.5, .white, colour)
             case .stop: break
             }
         }
@@ -569,7 +663,7 @@ private final class HandlesView: NSView {
             whole.addLines(between: Array(points.prefix(Int(Double(points.count) * scene.drawn))))
             for i in path.samples.indices.dropFirst() where scene.drawn == 1 {
                 let leg = [points[i - 1], points[i]]
-                if path.samples[i].isOutside || path.samples[i - 1].isOutside {
+                if path.samples[i].isWrong || path.samples[i - 1].isWrong {
                     outside.addLines(between: leg)
                 } else if let pass = path.samples[i].pass, pass == scene.selection {
                     chosen.addLines(between: leg)
@@ -580,7 +674,7 @@ private final class HandlesView: NSView {
             pen.stroke(chosen, accent, 3)
             pen.stroke(outside, .systemRed, 2.5)
             for mark in path.marks where mark.kind == .photo && isShown && scene.drawn == 1 {
-                pen.dot(projection.point(mark.place), 1.5, .white, path.sample(at: mark.along).isOutside ? .systemRed : accent, width: 1)
+                pen.dot(projection.point(mark.place), 1.5, .white, path.sample(at: mark.along).isWrong ? .systemRed : accent, width: 1)
             }
         }
     }

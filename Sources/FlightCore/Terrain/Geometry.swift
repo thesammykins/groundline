@@ -20,6 +20,11 @@ public struct Coordinate: Hashable, Sendable, Codable {
         )
     }
 
+    /// To about 10 cm, so a place is the same after it has been saved as text.
+    var rounded: Coordinate {
+        Coordinate(uncheckedLatitude: (latitude * 1e6).rounded() / 1e6, longitude: (longitude * 1e6).rounded() / 1e6)
+    }
+
     fileprivate init(uncheckedLatitude latitude: Double, longitude: Double) {
         self.latitude = latitude
         self.longitude = longitude
@@ -87,12 +92,13 @@ public struct LocalFrame: Sendable {
 public enum PlanError: Error, Equatable, LocalizedError {
     case invalid(String)
     case terrain(String)
+    case airspace(String)
     case unsafe([FlightIssue])
     case mission(String)
 
     public var errorDescription: String? {
         switch self {
-        case .invalid(let text), .terrain(let text), .mission(let text): text
+        case .invalid(let text), .terrain(let text), .airspace(let text), .mission(let text): text
         case .unsafe(let issues): issues.map(\.message).joined(separator: "\n")
         }
     }

@@ -33,6 +33,8 @@ public struct ElevationGrid: Sendable {
         }
     }
 
+    public var highest: Double { Double(heights.max() ?? 0) }
+
     public var isComplete: Bool { !heights.contains(where: \.isNaN) }
 
     /// Ground height by bilinear interpolation, or nil outside the data.

@@ -7,8 +7,20 @@ public struct Mission: Sendable {
     public let camera: CameraSettings
     /// Nil for routes other than surveys.
     public let survey: SurveyShape?
+    /// Every zone a flight passes through, whether or not that stops it.
+    public let zones: Set<Zone.ID>
 
     public var isReady: Bool { flights.allSatisfy { $0.check.blocking.isEmpty } }
+
+    /// The zone that stops this mission and leaves it the least room, on which flights, and whether they are all in it all the way.
+    public var closedZone: (zone: Zone, limit: Double, isWhole: Bool, flights: [Int])? {
+        func find(_ flight: Flight) -> [(zone: Zone, limit: Double, isWhole: Bool)] {
+            flight.check.blocking.compactMap { if case .inZone(let zone, let limit, let isWhole) = $0 { (zone, limit, isWhole) } else { nil } }
+        }
+        guard let first = flights.flatMap(find).min(by: { $0.limit < $1.limit }) else { return nil }
+        let found = flights.indices.compactMap { index in find(flights[index]).first { $0.zone.id == first.zone.id }.map { (index, $0.isWhole) } }
+        return (first.zone, first.limit, found.count == flights.count && found.allSatisfy(\.1), found.map(\.0))
+    }
 
     /// Height to set for Return to Home in DJI Fly, high enough for every flight.
     public var returnHeight: Double { flights.map(\.check.returnHeight).max() ?? 0 }
@@ -43,7 +55,7 @@ public struct CameraSettings: Sendable {
 /// One battery: takes off, flies, comes back over the take-off point and lands.
 public struct Flight: Sendable {
     public let waypoints: [Waypoint]
-    public let check: FlightCheck
+    public internal(set) var check: FlightCheck
     /// Photos taken by the mission or by the camera's timer. Nil for video.
     public let photos: Int?
     /// Where the timer takes a timed survey's photos.
@@ -83,6 +95,22 @@ public struct Waypoint: Sendable {
     public func isOnCross(to next: Waypoint) -> Bool { cross != nil && cross == next.cross }
 }
 
+private extension Zone {
+    func warning(limit: Double, isWhole: Bool) -> String {
+        let flight = isWhole ? "This flight is" : "Part of this flight is"
+        return switch kind {
+        case .airport where limit > 0: "Within 5.5 km of \(name), this drone must stay under \(Int(limit)) m."
+        case .airport: "\(flight) in the no-fly zone around \(name)."
+        case .approach where limit > 0: "Where planes come in to \(name), drones must stay under \(Int(limit)) m."
+        case .approach: "\(flight) where planes come in to \(name)."
+        case .restricted where isAlwaysInUse: "\(flight) in the \(name) restricted area. Drones can’t enter without approval."
+        case .restricted: "\(flight) in the \(name) restricted area. Drones can’t enter while it’s in use."
+        case .park: "\(flight) over \(name). Drones need a permit there."
+        case .helipad: "\(flight) near the \(name) helipad."
+        }
+    }
+}
+
 /// DJI Fly does one of these at a waypoint, never two.
 public enum CameraAction: Sendable {
     case photo
@@ -98,6 +126,8 @@ public enum FlightIssue: Error, Sendable, Equatable {
     case noGroundData(waypoint: Int)
     case tooManyWaypoints(Int)
     case tooLong(minutes: Double, limit: Double)
+    /// `limit` is how high above the ground the drone may still fly there.
+    case inZone(Zone, limit: Double, isWhole: Bool)
 
     public var message: String {
         guard let waypoint else { return summary }
@@ -107,7 +137,7 @@ public enum FlightIssue: Error, Sendable, Equatable {
     private var waypoint: Int? {
         switch self {
         case .aboveCeiling(_, _, let at), .belowClearance(_, _, let at), .belowTakeOff(_, let at), .noGroundData(let at): at
-        case .beyondDJILimit, .tooManyWaypoints, .tooLong: nil
+        case .beyondDJILimit, .tooManyWaypoints, .tooLong, .inZone: nil
         }
     }
 
@@ -131,6 +161,8 @@ public enum FlightIssue: Error, Sendable, Equatable {
             "Needs \(count) waypoints. Flights stop at \(FlightCheck.waypointLimit), because longer ones have frozen controllers."
         case .tooLong(let minutes, let limit):
             "Takes \(Int(minutes.rounded(.up))) minutes. Plan for \(Int(limit)) on one battery."
+        case .inZone(let zone, let limit, let isWhole):
+            zone.warning(limit: limit, isWhole: isWhole)
         }
     }
 }

@@ -46,8 +46,16 @@ final class PlanEditor {
     private(set) var isLoadingGround = false
     private(set) var groundFailed = false
 
-    /// What would put right what is wrong with the plan, once it has been worked out.
-    private(set) var fix: Fix?
+    /// What would put right what is wrong with the plan, the best first. Nil until it has been worked out.
+    private(set) var fixes: [Fix]?
+
+    /// Nil until the zones here have been looked up.
+    private(set) var zoneMap: ZoneMap?
+    /// The ones that come down to where the drone flies.
+    private(set) var zones: [Zone] = []
+    private(set) var isLoadingZones = false
+    /// Whether the pilot asked for a newer airspace map and there was none to be had.
+    private(set) var couldNotUpdateZones = false
 
     /// Which flight, and so which battery, is shown.
     private(set) var flight = 0
@@ -62,9 +70,13 @@ final class PlanEditor {
     private(set) var glidingTakeOff: Coordinate?
 
     @ObservationIgnored var onCommit: (FlightPlan) -> Void = { _ in }
-    /// Called when new ground heights are in `saved`.
-    @ObservationIgnored var onGround: () -> Void = {}
-    @ObservationIgnored private var saved = SavedGround(nil)
+    /// Called when new ground heights or zones are in `saved`.
+    @ObservationIgnored var onSite: () -> Void = {}
+    @ObservationIgnored private var saved = SavedSite(ground: nil, zones: nil)
+    @ObservationIgnored private static let airspace = AirspaceStore(file: .applicationSupportDirectory.appending(path: "Groundline/Airspace.json"))
+    @ObservationIgnored private var zoning: Task<Void, Never>?
+    /// Whether the zones came from this Mac's newest map, not just from the plan's file.
+    @ObservationIgnored private var hasNewestZones = false
     /// Whether the last request for heights failed. A site that is still covered then does not wait for another.
     @ObservationIgnored private var isCutOff = false
     @ObservationIgnored private var lastSurvey: Survey?
@@ -76,7 +88,7 @@ final class PlanEditor {
     @ObservationIgnored private var missed: (wanted: Double, got: Double)?
     /// The plan `mission` was worked out from.
     private var planned: FlightPlan?
-    @ObservationIgnored private var wanted: (FlightPlan, ElevationGrid)?
+    @ObservationIgnored private var wanted: (FlightPlan, ElevationGrid, ZoneMap?)?
     @ObservationIgnored private var isPlanning = false
     @ObservationIgnored private var loading: Task<Void, Never>?
     @ObservationIgnored private var loadedPlaces: [Coordinate] = []
@@ -92,7 +104,7 @@ final class PlanEditor {
     /// Worked out from the plan as it is now, over its own ground, with nothing blocking.
     var isReady: Bool { canSend && planned == plan }
     /// The same, without waiting for a change made a moment ago.
-    var canSend: Bool { mission?.isReady == true && !isLoadingGround && !groundFailed }
+    var canSend: Bool { mission?.isReady == true && !isLoadingGround && !groundFailed && !isLoadingZones }
 
     /// Heights a flight can hold here.
     var heights: ClosedRange<Double> { (plan?.limits ?? Limits()).heights(over: ground?.source ?? .lidar5m) }
@@ -101,9 +113,10 @@ final class PlanEditor {
 
     /// Shows the document's plan: on opening, and after undo or redo.
     func show(_ document: PlanDocument) {
-        saved = document.ground
-        // Gone back to a version saved without heights.
-        if saved.grid == nil, let ground { keep(ground) }
+        saved = document.site
+        // Gone back to a version saved without them.
+        if saved.ground == nil, let ground { keep(ground) }
+        if saved.zones == nil, let zoneMap { keep(zoneMap) }
         let new = document.plan
         guard new != plan else { return }
         let old = mode
@@ -112,6 +125,7 @@ final class PlanEditor {
         fitSelection()
         update()
         loadGroundIfNeeded()
+        loadZonesIfNeeded()
     }
 
     /// A first plan in the middle of what the map shows.
@@ -151,6 +165,7 @@ final class PlanEditor {
         guard let plan else { return }
         onCommit(plan)
         loadGroundIfNeeded()
+        loadZonesIfNeeded()
     }
 
     // MARK: Editing
@@ -639,12 +654,16 @@ final class PlanEditor {
     func apply(_ fix: Fix) {
         guard let plan else { return }
         stop()
-        switch fix {
-        case .takeOff(let place):
-            change { $0.takeOff = place }
-            glide(from: plan.takeOff, to: place)
-        case .towerHeight(let height): setTop(height)
-        }
+        change { $0 = fix.plan }
+        // The corners are not the ones they were.
+        if case .keepOut = fix.kind { selection = nil }
+        if fix.plan.takeOff != plan.takeOff { glide(from: plan.takeOff, to: fix.plan.takeOff) }
+        commit()
+    }
+
+    /// Lets the plan into a zone the pilot has arranged to be in, or out of that again.
+    func setApproval(_ isApproved: Bool, for zone: Zone) {
+        change { plan in plan.approvals = plan.approvals.filter { $0 != zone.id } + (isApproved ? [zone.id] : []) }
         commit()
     }
 
@@ -673,14 +692,15 @@ final class PlanEditor {
         }
     }
 
-    private func findFix() {
+    private func findFixes() {
         guard let plan = planned, let mission, let ground else { return }
+        let zones = zoneMap
         fixing = Task {
             try? await Task.sleep(for: .milliseconds(150))  // Not for every step of a drag.
             guard !Task.isCancelled else { return }
-            let search = Task.detached(priority: .userInitiated) { Planner.fix(for: plan, mission, over: ground) }
+            let search = Task.detached(priority: .userInitiated) { Planner.fixes(for: plan, mission, over: ground, avoiding: zones) }
             let found = await withTaskCancellationHandler { await search.value } onCancel: { search.cancel() }
-            if !Task.isCancelled, planned == plan { fix = found }
+            if !Task.isCancelled, planned == plan { fixes = found }
         }
     }
 
@@ -713,21 +733,21 @@ final class PlanEditor {
     /// others waits, so a drag never falls behind.
     private func update() {
         fixing?.cancel()
-        if fix != nil { fix = nil }
+        if fixes != nil { fixes = nil }
         guard let plan, let ground else {
             (mission, planned, paths, problem) = (nil, nil, [], nil)
             return
         }
-        wanted = (plan, ground)
+        wanted = (plan, ground, zoneMap)
         guard !isPlanning else { return }
         isPlanning = true
         Task {
-            while let (plan, ground) = wanted {
+            while let (plan, ground, zones) = wanted {
                 wanted = nil
                 let result = await Task.detached(priority: .userInitiated) { () -> Result<(Mission, [FlightPath]), PlanError> in
                     do throws(PlanError) {
-                        let mission = try Planner.mission(for: plan, over: ground)
-                        return .success((mission, mission.flights.compactMap { FlightPath($0, plan: plan, ground: ground) }))
+                        let mission = try Planner.mission(for: plan, over: ground, avoiding: zones), check = ZoneCheck(plan, zones, over: ground)
+                        return .success((mission, mission.flights.compactMap { FlightPath($0, plan: plan, ground: ground, zones: check) }))
                     } catch { return .failure(error) }
                 }.value
                 guard self.ground != nil else { break }  // The ground went away while this was worked out.
@@ -744,7 +764,7 @@ final class PlanEditor {
                 }
             }
             isPlanning = false
-            findFix()
+            findFixes()
         }
     }
 
@@ -756,7 +776,7 @@ final class PlanEditor {
         let places = [plan.takeOff] + plan.places
         loading?.cancel()
         // Heights that came with the file, or before a change that has been undone.
-        if ground?.covers(places) != true, let last = saved.grid, last.covers(places) { return use(last, for: places) }
+        if ground?.covers(places) != true, let last = saved.ground, last.covers(places) { return use(last, for: places) }
         // LiDAR is worth asking for again whenever the site changes: it may cover the new one.
         if let ground, places == loadedPlaces || (ground.source == .lidar5m || isCutOff) && ground.covers(places) {
             isLoadingGround = false
@@ -787,13 +807,77 @@ final class PlanEditor {
     }
 
     private func keep(_ grid: ElevationGrid) {
-        saved.grid = grid
-        onGround()
+        saved.ground = grid
+        onSite()
     }
 
     private func use(_ grid: ElevationGrid, for places: [Coordinate]) {
         (ground, loadedPlaces, isLoadingGround, groundFailed) = (grid, places, false, false)
+        findLowZones()
         update()
+    }
+
+    // MARK: Zones
+
+    /// Whether what is known about zones reaches everywhere the plan goes.
+    var knowsZones: Bool {
+        guard let plan, let zoneMap else { return false }
+        return zoneMap.covers([plan.takeOff] + plan.places)
+    }
+
+    private func loadZonesIfNeeded() {
+        // Zones that came with the file, or before a change that has been undone.
+        if !knowsZones, let last = saved.zones { use(last) }
+        if !knowsZones || !hasNewestZones { loadZones() }
+    }
+
+    /// Gets the newest airspace there is, however new the copy on this Mac.
+    func updateZones() { loadZones(refreshing: true) }
+
+    private func loadZones(refreshing: Bool = false) {
+        guard let plan else { return }
+        let places = [plan.takeOff] + plan.places
+        zoning?.cancel()
+        isLoadingZones = refreshing || !knowsZones
+        couldNotUpdateZones = false
+        zoning = Task { [weak self] in
+            var refreshing = refreshing
+            while !Task.isCancelled {
+                var found: ZoneMap?
+                if let airspace = try? await Self.airspace.airspace(refreshing: refreshing) { found = await .near(places, in: airspace) }
+                guard !Task.isCancelled, let self else { return }
+                isLoadingZones = false
+                if refreshing { couldNotUpdateZones = found?.isFresh != true }
+                // Without a connection, zones that came with the plan can be better than what is on this Mac.
+                if let found, found.hasParks || !knowsZones || zoneMap?.hasParks == false {
+                    if zoneMap?.matches(found) != true || saved.zones == nil { keep(found) }
+                    use(found)
+                    hasNewestZones = found.hasParks
+                }
+                if hasNewestZones { return }
+                refreshing = false
+                try? await Task.sleep(for: .seconds(15))  // Until there is a connection.
+            }
+        }
+    }
+
+    private func keep(_ map: ZoneMap) {
+        saved.zones = map
+        onSite()
+    }
+
+    private func use(_ map: ZoneMap) {
+        let isNew = zoneMap?.matches(map) != true
+        zoneMap = map
+        guard isNew else { return }
+        findLowZones()
+        update()
+    }
+
+    /// Leaves out restricted areas that start above anywhere a drone could be here.
+    private func findLowZones() {
+        let highest = ground.map { $0.highest + 120 } ?? 0
+        zones = zoneMap?.zones.filter { $0.floor < max(highest, 1) } ?? []
     }
 
     private static func square(_ half: Double, in frame: LocalFrame) -> [Coordinate] {

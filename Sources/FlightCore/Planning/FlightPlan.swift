@@ -8,6 +8,8 @@ public struct FlightPlan: Sendable, Codable, Equatable {
     public var takeOff: Coordinate
     public var route: Route
     public var limits: Limits
+    /// Zones the pilot has approval for, or has checked will be open.
+    public var approvals: [Zone.ID] = []
 
     public init(name: String, aircraftID: Aircraft.ID, megapixels: Int, takeOff: Coordinate, route: Route,
                 limits: Limits = Limits()) {
@@ -17,6 +19,16 @@ public struct FlightPlan: Sendable, Codable, Equatable {
         self.takeOff = takeOff
         self.route = route
         self.limits = limits
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        try self.init(
+            name: values.decode(String.self, forKey: .name), aircraftID: values.decode(Aircraft.ID.self, forKey: .aircraftID),
+            megapixels: values.decode(Int.self, forKey: .megapixels), takeOff: values.decode(Coordinate.self, forKey: .takeOff),
+            route: values.decode(Route.self, forKey: .route), limits: values.decode(Limits.self, forKey: .limits))
+        // Plans saved before zones were checked have none.
+        approvals = try values.decodeIfPresent([Zone.ID].self, forKey: .approvals) ?? []
     }
 
     func camera() throws(PlanError) -> (Aircraft, Camera) {

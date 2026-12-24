@@ -8,6 +8,8 @@ public struct Aircraft: Sendable, Identifiable, Hashable {
     public let lenses: [Lens]
     /// Longest published flight time, in minutes, on the standard battery.
     public let flightMinutes: Double
+    /// 250 g or less with the standard battery, which CASA has easier rules for.
+    public var isLight = false
 
     public var wide: Lens { lenses[0] }
 
@@ -18,10 +20,10 @@ public struct Aircraft: Sendable, Identifiable, Hashable {
     public static let all: [Aircraft] = [
         .init(id: "mini4pro", name: "Mini 4 Pro", lenses: [
             .init(24, view: 82.1, zoom: 1, [.init(12, 4032, 3024, every: 2), .init(48, 8064, 6048, every: 5)]),
-        ], flightMinutes: 34),
+        ], flightMinutes: 34, isLight: true),
         .init(id: "mini5pro", name: "Mini 5 Pro", lenses: [
             .init(24, view: 84, zoom: 1, [.init(12, 4096, 3072, every: 2), .init(50, 8192, 6144, every: 5)]),
-        ], flightMinutes: 36),
+        ], flightMinutes: 36, isLight: true),
         .init(id: "air3", name: "Air 3", lenses: [
             .init(24, view: 82, zoom: 1, [.init(12, 4032, 3024, every: 2), .init(48, 8064, 6048, every: 5)]),
             .init(70, view: 35, zoom: 3, [.init(12, 4032, 3024, every: 2)]),

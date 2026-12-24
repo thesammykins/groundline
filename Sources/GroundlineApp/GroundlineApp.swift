@@ -23,32 +23,37 @@ struct PlanDocument: FileDocument {
 
     /// Nil until a place has been picked.
     var plan: FlightPlan?
-    let ground: SavedGround
+    let site: SavedSite
 
-    init() { ground = SavedGround(nil) }
+    init() { site = SavedSite(ground: nil, zones: nil) }
 
     init(configuration: ReadConfiguration) throws {
         guard let data = configuration.file.regularFileContents else { throw CocoaError(.fileReadCorruptFile) }
         let saved = try JSONDecoder().decode(SavedPlan.self, from: data)
-        (plan, ground) = (saved.plan, SavedGround(saved.ground))
+        (plan, site) = (saved.plan, SavedSite(ground: saved.ground, zones: saved.zones))
     }
 
     func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        return FileWrapper(regularFileWithContents: try encoder.encode(SavedPlan(plan: plan, ground: ground.grid)))
+        return FileWrapper(regularFileWithContents: try encoder.encode(SavedPlan(plan: plan, ground: site.ground, zones: site.zones)))
     }
 }
 
-/// The last ground heights a document got. Shared by every version of its plan, because heights
-/// that come in later are not something to undo.
-final class SavedGround: Sendable {
-    private let latest: Mutex<ElevationGrid?>
+/// The last ground heights and zones a document got. Shared by every version of its plan, because
+/// ones that come in later are not something to undo.
+final class SavedSite: Sendable {
+    private let latest: Mutex<(ground: ElevationGrid?, zones: ZoneMap?)>
 
-    init(_ grid: ElevationGrid?) { latest = Mutex(grid) }
+    init(ground: ElevationGrid?, zones: ZoneMap?) { latest = Mutex((ground, zones)) }
 
-    var grid: ElevationGrid? {
-        get { latest.withLock { $0 } }
-        set { latest.withLock { $0 = newValue } }
+    var ground: ElevationGrid? {
+        get { latest.withLock { $0.ground } }
+        set { latest.withLock { $0.ground = newValue } }
+    }
+
+    var zones: ZoneMap? {
+        get { latest.withLock { $0.zones } }
+        set { latest.withLock { $0.zones = newValue } }
     }
 }

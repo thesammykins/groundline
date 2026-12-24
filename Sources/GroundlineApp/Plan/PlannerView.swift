@@ -35,6 +35,7 @@ struct PlannerView: View {
                         // Rings and rows are set from the side, so that view gets more room than the map.
                         FlightMap(editor: editor, camera: camera)
                             .frame(width: isFromSide ? (space.size.width - Self.settingsWidth) * 0.4 : nil)
+                            .overlay(alignment: .bottomLeading) { if editor.zoneMap != nil { credit } }
                             .overlay { if !isPlanned { StartView(editor: editor, camera: camera, place: $place, isSearching: $isSearching) } }
                         if isFromSide { SideView(editor: editor) }
                     }
@@ -61,14 +62,14 @@ struct PlannerView: View {
             }
         }
         .sheet(isPresented: $isSending) {
-            if let mission = editor.mission, let plan = editor.plan { SendView(mission: mission, plan: plan) }
+            if let mission = editor.mission, let plan = editor.plan { SendView(mission: mission, plan: plan, zones: editor.zones.filter { mission.zones.contains($0.id) }) }
         }
         .onAppear {
             editor.onCommit = { plan in
                 if document.plan == nil { nameDocument(plan) }
                 document.plan = plan
             }
-            editor.onGround = saveGround
+            editor.onSite = saveSite
             editor.show(document)
             shown = extent
         }
@@ -77,11 +78,20 @@ struct PlannerView: View {
             // Once the map has the size this mode gives it.
             Task { showPasses() }
         }
-        .onChange(of: ObjectIdentifier(document.ground)) { editor.show(document) }
+        .onChange(of: ObjectIdentifier(document.site)) { editor.show(document) }
         .onChange(of: document.plan?.takeOff) { _, takeOff in
             if let takeOff, !camera.shows(takeOff) { showPlan() }
         }
         .onReceive(Self.undoChanges) { _ in canUndo = undoManager?.canUndo ?? false }
+    }
+
+    /// OpenAIP's licence asks for its name and a link wherever its zones are shown. The rest are in About Groundline.
+    private var credit: some View {
+        Link("OpenAIP", destination: URL(string: "https://www.openaip.net")!)
+            .font(.system(size: 10))
+            .foregroundStyle(.white)
+            .shadow(color: .black.opacity(0.8), radius: 1.5)
+            .padding(EdgeInsets(top: 0, leading: 102, bottom: 7, trailing: 0))
     }
 
     private static let undoChanges = NotificationCenter.default.publisher(for: .NSUndoManagerDidCloseUndoGroup)
@@ -96,8 +106,8 @@ struct PlannerView: View {
         document.windowControllers.forEach { $0.synchronizeWindowTitleWithDocumentName() }
     }
 
-    /// Has the document saved again for heights that came after its plan, without a step to undo.
-    private func saveGround() {
+    /// Has the document saved again for heights or zones that came after its plan, without a step to undo.
+    private func saveSite() {
         guard let document = NSDocumentController.shared.documents.first(where: { $0.undoManager === undoManager }) else { return }
         // A locked plan that was only opened should not ask about changes nobody made.
         if let file = document.fileURL, !FileManager.default.isWritableFile(atPath: file.path) { return }

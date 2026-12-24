@@ -137,7 +137,7 @@ struct ProfileView: View {
         var inside = Path(), cross = Path(), outside = Path()
         for (a, b) in zip(path.samples, path.samples.dropFirst()) where b.along <= path.length * editor.drawn {
             let from = CGPoint(x: scale.x(a.along), y: scale.y(a.height)), to = CGPoint(x: scale.x(b.along), y: scale.y(b.height))
-            if a.isOutside || b.isOutside {
+            if a.isWrong || b.isWrong {
                 outside.move(to: from)
                 outside.addLine(to: to)
             } else if b.isOnCross {

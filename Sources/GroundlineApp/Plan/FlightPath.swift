@@ -12,12 +12,15 @@ struct FlightPath: Sendable {
         let place: MKMapPoint
         /// Over the ceiling or under the clearance.
         let isOutside: Bool
+        /// Somewhere the drone can't go.
+        let isInZone: Bool
         /// The ring or row this is part of.
         let pass: Int?
         /// On one of a map's two cross lines.
         let isOnCross: Bool
 
         var aboveGround: Double { height - ground }
+        var isWrong: Bool { isOutside || isInZone }
     }
 
     struct Mark: Sendable {
@@ -40,7 +43,7 @@ struct FlightPath: Sendable {
     let samples: [Sample]
     let marks: [Mark]
     /// Where the camera's timer takes photos.
-    let timed: [(place: MKMapPoint, isOnCross: Bool)]
+    let timed: [(place: MKMapPoint, isOnCross: Bool, isInZone: Bool)]
     /// Ground height at take-off.
     let home: Double
     /// Places in a survey to show what a photo covers, in metres flown: on one of the lines, and on the cross.
@@ -48,7 +51,7 @@ struct FlightPath: Sendable {
 
     var length: Double { samples.last?.along ?? 0 }
 
-    init?(_ flight: Flight, plan: FlightPlan, ground: ElevationGrid) {
+    init?(_ flight: Flight, plan: FlightPlan, ground: ElevationGrid, zones: ZoneCheck) {
         guard let home = ground.ground(at: plan.takeOff) else { return nil }
         let frame = LocalFrame(origin: plan.takeOff)
         let ceiling = plan.limits.ceiling - ground.source.margin + 0.05
@@ -85,6 +88,7 @@ struct FlightPath: Sendable {
                 let height = waypoint.height + (next.height - waypoint.height) * t + home
                 samples.append(Sample(along: along + length * t, ground: below, height: height, place: MKMapPoint(place),
                                       isOutside: height - below > ceiling || height - below < lowest,
+                                      isInZone: zones.isClosed(place, aboveGround: height - below, ground: below),
                                       pass: waypoint.pass == next.pass ? next.pass : nil, isOnCross: waypoint.isOnCross(to: next)))
             }
             along += length
@@ -93,7 +97,10 @@ struct FlightPath: Sendable {
         self.samples = samples
         self.marks = marks
         self.home = home
-        timed = flight.timed.map { (MKMapPoint($0.place), $0.isOnCross) }
+        let aboveGround = if case .survey(let survey) = plan.route { survey.height } else { 0.0 }
+        timed = flight.timed.map { photo in
+            (MKMapPoint(photo.place), photo.isOnCross, zones.isClosed(photo.place, aboveGround: aboveGround, ground: ground.ground(at: photo.place) ?? 0))
+        }
         // Away from the middle of the area, where the two would cover each other and the cross's handle.
         func example(_ ends: [Double], line: Int, _ share: Double) -> Double? {
             line * 2 + 1 < ends.count ? ends[line * 2] + (ends[line * 2 + 1] - ends[line * 2]) * share : nil

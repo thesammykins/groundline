@@ -7,9 +7,13 @@ import SwiftUI
 struct SendView: View {
     @State private var model: SendModel
     @State private var isAsking = false
+    @State private var hasCopied = false
+    /// The zones the flights go through.
+    private let zones: [Zone]
     @Environment(\.dismiss) private var dismiss
 
-    init(mission: Mission, plan: FlightPlan) {
+    init(mission: Mission, plan: FlightPlan, zones: [Zone]) {
+        self.zones = zones
         _model = State(initialValue: SendModel(mission: mission, plan: plan))
     }
 
@@ -26,8 +30,11 @@ struct SendView: View {
                 footer
             }
             .frame(width: 350)
-            ControllerArt(isPluggedIn: model.isPluggedIn) { screen }
-                .padding(.bottom, 20)
+            VStack(alignment: .leading, spacing: 0) {
+                ControllerArt(isPluggedIn: model.isPluggedIn) { screen }
+                Spacer(minLength: 12)
+                checks
+            }
         }
         .padding(24)
         .frame(width: 880, height: 580)
@@ -98,6 +105,45 @@ struct SendView: View {
             }
             fact("Return height", metres(model.mission.returnHeight))
             fact("Max altitude", metres(model.mission.maxAltitude))
+        }
+        .font(.callout)
+    }
+
+    /// What only the pilot can check, on the day.
+    private var checks: some View {
+        Grid(alignment: .topLeading, horizontalSpacing: 16, verticalSpacing: 6) {
+            Text("Before You Fly")
+            fact("Temporary bans", "Look up this spot in ok2fly on the day.")
+            GridRow {
+                Color.clear.frame(width: 0, height: 0)
+                HStack(spacing: 14) {
+                    Button(hasCopied ? "Copied" : "Copy Location") {
+                        let place = model.plan.takeOff
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(String(format: "%.5f, %.5f", place.latitude, place.longitude), forType: .string)
+                        hasCopied = true
+                    }
+                    Link("Open ok2fly", destination: URL(string: "https://ok2fly.com.au")!)
+                    Spacer(minLength: 0)
+                }
+                .buttonStyle(.link)
+            }
+            ForEach(zones.filter { model.plan.approvals.contains($0.id) }) { zone in
+                switch zone.kind {
+                case .restricted where !zone.isAlwaysInUse:
+                    GridRow {
+                        Text("Restricted area").foregroundStyle(.secondary)
+                        HStack(spacing: 14) {
+                            Text("Check that \(zone.id) isn’t in use.")
+                            Link("Check Times", destination: Zone.times)
+                        }
+                    }
+                default: fact("Take with you", "Your \(zone.kind == .park ? "permit" : "approval") for \(zone.name)\(zone.kind == .approach ? "’s flight path" : "")")
+                }
+            }
+            if zones.contains(where: { $0.kind == .airport && !model.plan.approvals.contains($0.id) }) {
+                fact("Weight", "250 g or less, so not the Plus battery")
+            }
         }
         .font(.callout)
     }

@@ -2,8 +2,8 @@ import Foundation
 
 public enum Planner {
     /// Works a plan out over the ground. The result can still have blocking issues, so an
-    /// editor can show them; `MissionFile` refuses to write one that does.
-    public static func mission(for plan: FlightPlan, over elevation: ElevationGrid) throws(PlanError) -> Mission {
+    /// editor can show them; `MissionFile` refuses to write one that does. Without `zones`, nothing says where drones can't go.
+    public static func mission(for plan: FlightPlan, over elevation: ElevationGrid, avoiding zones: ZoneMap?) throws(PlanError) -> Mission {
         let (aircraft, camera) = try plan.camera()
         guard plan.limits.ceiling <= 120, plan.limits.clearance >= 5, plan.limits.clearance < plan.limits.ceiling else {
             throw .invalid("The ceiling can be at most 120 m, and the clearance at least 5 m")
@@ -87,7 +87,14 @@ public enum Planner {
                     + (plan.route.subject == nil ? "Fly higher or map a smaller area." : "Use less detail or less overlap."))
             }
         }
-        return Mission(flights: flights, elevation: elevation.source, camera: Self.settings(plan, camera, chunks), survey: survey)
+        let check = ZoneCheck(plan, zones, over: elevation)
+        var entered: Set<Zone.ID> = []
+        for index in flights.indices {
+            let held = check.hold(flights[index], over: elevation)
+            flights[index].check.block(held.issues)
+            entered.formUnion(held.zones)
+        }
+        return Mission(flights: flights, elevation: elevation.source, camera: Self.settings(plan, camera, chunks), survey: survey, zones: entered)
     }
 
     /// What a line keeps when the timer takes its photos: both ends, and where a road bends.
