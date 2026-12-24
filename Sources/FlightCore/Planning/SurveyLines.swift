@@ -2,8 +2,8 @@ import Foundation
 
 /// What a survey's lines came to.
 public struct SurveyShape: Sendable {
-    /// Compass bearing the lines ended up on.
-    public let bearing: Double
+    /// Compass bearing the lines ended up on. Nil along a road, which has no one direction.
+    public let bearing: Double?
     /// Ground covered by one pixel, in metres.
     public let pixel: Double
     /// Ground covered by a photo straight down, in metres.
@@ -13,7 +13,7 @@ public struct SurveyShape: Sendable {
     public let speed: Double
 }
 
-/// Parallel lines with photos over an area.
+/// Parallel lines with photos over an area, or along a road.
 struct SurveyLines {
     /// Each line's photos. A timed survey flies all of a line at the speed its closest two need.
     let chunks: [[Station]]
@@ -21,7 +21,12 @@ struct SurveyLines {
 
     init(_ survey: Survey, camera: Camera, site: Site) throws(PlanError) {
         let area = survey.area.map(site.frame.point)
-        guard area.count >= 3, abs(Self.signedArea(area)) > 25 else { throw .invalid("Draw an area with at least three corners") }
+        if survey.purpose == .road {
+            guard zip(area, area.dropFirst()).reduce(0, { $0 + $1.0.distance(to: $1.1) }) > 10 else { throw .invalid("Draw a road at least 10 m long") }
+            guard (1...200).contains(survey.width) else { throw .invalid("A road can be 1 to 200 m wide") }
+        } else {
+            guard area.count >= 3, abs(Self.signedArea(area)) > 25 else { throw .invalid("Draw an area with at least three corners") }
+        }
         guard (0.3...0.95).contains(survey.frontOverlap), (0.3...0.95).contains(survey.sideOverlap) else {
             throw .invalid("Overlap must be between 30% and 95%")
         }
@@ -31,12 +36,17 @@ struct SurveyLines {
         guard 2 * camera.along * survey.height * (1 - survey.frontOverlap) / camera.mode.interval >= Site.slowest else {
             throw .invalid("The camera cannot take photos that close together. Fly higher or use less front overlap.")
         }
-        let bearing = survey.bearing ?? Self.quickestBearing(over: area, survey, camera: camera, site: site)
-        var chunks = Self.lines(over: area, survey, bearing: bearing, camera: camera, site: site)
-        if survey.purpose == .model { chunks += Self.lines(over: area, survey, bearing: bearing + 90, camera: camera, site: site) }
-        guard let last = chunks.last?.last else { throw .invalid("The area is too small to map from this height") }
-        if let crossing = survey.crossing {
-            chunks += Self.cross(at: site.frame.point(crossing), over: area, survey, bearing: bearing, after: last.point, camera: camera, site: site)
+        let bearing = survey.purpose == .road ? nil : survey.bearing ?? Self.quickestBearing(over: area, survey, camera: camera, site: site)
+        var chunks: [[Station]]
+        if let bearing {
+            chunks = Self.lines(over: area, survey, bearing: bearing, camera: camera, site: site)
+            if survey.purpose == .model { chunks += Self.lines(over: area, survey, bearing: bearing + 90, camera: camera, site: site) }
+            guard let last = chunks.last?.last else { throw .invalid("The area is too small to map from this height") }
+            if let crossing = survey.crossing {
+                chunks += Self.cross(at: site.frame.point(crossing), over: area, survey, bearing: bearing, after: last.point, camera: camera, site: site)
+            }
+        } else {
+            chunks = Self.lines(along: area, survey, camera: camera, site: site)
         }
         self.chunks = chunks
         shape = SurveyShape(bearing: bearing, pixel: camera.pixel(from: survey.height), coversAcross: 2 * camera.across * survey.height,

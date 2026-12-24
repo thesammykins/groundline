@@ -24,7 +24,11 @@ public struct FlightPlan: Sendable, Codable, Equatable {
             throw .invalid("\(aircraftID) is not a drone Groundline knows")
         }
         var id = route.subject?.lens ?? aircraft.wide.id
-        if case .survey(let survey) = route, let lens = survey.lens { id = lens }
+        switch route {
+        case .survey(let survey): id = survey.lens ?? id
+        case .points(let route): id = route.lens ?? id
+        case .orbit, .tower, .facade: break
+        }
         guard let lens = aircraft.lenses.first(where: { $0.id == id }) else {
             throw .invalid("\(aircraft.name) has no \(id) mm lens")
         }
@@ -152,13 +156,23 @@ public enum Capture: String, Sendable, Codable, CaseIterable {
     case video
 }
 
-/// Parallel lines over an area.
+/// Parallel lines over an area, or along a road.
 public struct Survey: Sendable, Codable, Equatable {
     public enum Purpose: String, Sendable, Codable, CaseIterable {
         /// One set of lines, camera straight down.
         case map
         /// Two sets of lines at right angles, camera tilted to see walls and banks.
         case model
+        /// Lines that follow a road, creek or fence, camera straight down.
+        case road
+
+        public var sideOverlap: Double {
+            switch self {
+            case .map: 0.7
+            case .model: 0.75
+            case .road: 0.6
+            }
+        }
     }
 
     /// Two more lines over a map, at right angles, with the camera tilted. Photos that all look
@@ -171,7 +185,10 @@ public struct Survey: Sendable, Codable, Equatable {
     }
 
     public var purpose: Purpose
+    /// The corners of the area, or the points along the middle of a road.
     public var area: [Coordinate]
+    /// How wide a road is, in metres. The others go by their corners.
+    public var width: Double
     /// Above the ground, in metres.
     public var height: Double
     public var frontOverlap: Double
@@ -187,17 +204,18 @@ public struct Survey: Sendable, Codable, Equatable {
     public var cross: Cross?
 
     /// Camera tilt: -90 is straight down.
-    public var tilt: Double { purpose == .map ? -90 : -65 }
+    public var tilt: Double { purpose == .model ? -65 : -90 }
     /// Studies that added tilted photos to straight-down ones did best 20 to 35 degrees off straight down.
     public static let crossTilt = -60.0
 
-    public init(purpose: Purpose, area: [Coordinate], height: Double, frontOverlap: Double = 0.8,
+    public init(purpose: Purpose, area: [Coordinate], width: Double = 12, height: Double, frontOverlap: Double = 0.8,
                 sideOverlap: Double? = nil, bearing: Double? = nil, lens: Lens.ID? = nil, isTimed: Bool = true, cross: Cross? = Cross()) {
         self.purpose = purpose
         self.area = area
+        self.width = width
         self.height = height
         self.frontOverlap = frontOverlap
-        self.sideOverlap = sideOverlap ?? (purpose == .map ? 0.7 : 0.75)
+        self.sideOverlap = sideOverlap ?? purpose.sideOverlap
         self.bearing = bearing
         self.lens = lens
         self.isTimed = isTimed
@@ -209,6 +227,7 @@ public struct Survey: Sendable, Codable, Equatable {
         let purpose = try values.decode(Purpose.self, forKey: .purpose)
         try self.init(
             purpose: purpose, area: values.decode([Coordinate].self, forKey: .area),
+            width: values.decodeIfPresent(Double.self, forKey: .width) ?? 12,
             height: values.decode(Double.self, forKey: .height), frontOverlap: values.decode(Double.self, forKey: .frontOverlap),
             sideOverlap: values.decode(Double.self, forKey: .sideOverlap), bearing: values.decodeIfPresent(Double.self, forKey: .bearing),
             lens: values.decodeIfPresent(Lens.ID.self, forKey: .lens),
@@ -369,11 +388,14 @@ public struct PointRoute: Sendable, Codable, Equatable {
     public var followsGround: Bool
     /// Takes photos along the whole path at this overlap, as well as at the stops.
     public var overlap: Double?
+    /// Nil is the drone's widest.
+    public var lens: Lens.ID?
 
-    public init(stops: [Stop], followsGround: Bool = true, overlap: Double? = nil) {
+    public init(stops: [Stop], followsGround: Bool = true, overlap: Double? = nil, lens: Lens.ID? = nil) {
         self.stops = stops
         self.followsGround = followsGround
         self.overlap = overlap
+        self.lens = lens
     }
 }
 

@@ -27,7 +27,8 @@ do {
         let (plan, mission) = try await load(arguments[1])
         print("\(plan.name): \(mission.flights.count) flight\(mission.flights.count == 1 ? "" : "s"), ground from \(mission.elevation)")
         if let survey = mission.survey {
-            print(String(format: "lines on %.0f°, %.1f cm per pixel, a photo covers %.0f × %.0f m, %.1f m/s", survey.bearing, survey.pixel * 100,
+            print((survey.bearing.map { String(format: "lines on %.0f°, ", $0) } ?? "")
+                + String(format: "%.1f cm per pixel, a photo covers %.0f × %.0f m, %.1f m/s", survey.pixel * 100,
                          survey.coversAcross, survey.coversAlong, survey.speed))
         }
         for (index, pass) in plan.passes.enumerated() {

@@ -31,8 +31,7 @@ public enum Planner {
         }
 
         func fly(_ chunks: ArraySlice<[Station]>) -> Flight {
-            var stations = isTimedSurvey ? chunks.flatMap { [$0[0], $0[$0.count - 1]] } : Array(chunks.joined())
-            if isTimedSurvey { for i in stations.indices { stations[i].stops = true } }
+            var stations = isTimedSurvey ? chunks.flatMap(Self.timedLine) : Array(chunks.joined())
             var photos: Int? = stations.count { $0.action == .photo }
             if let subject = plan.route.subject {
                 let last = stations.count - 1
@@ -51,8 +50,8 @@ public enum Planner {
                 stations = site.followingGround(site.goingAndComing(stations))
             }
             // On a timed survey the photos so far only mark where lines start and end.
-            let lineEnds = isTimedSurvey ? stations.indices.filter { stations[$0].action == .photo } : []
-            for i in lineEnds { stations[i].action = nil }
+            let lineEnds = isTimedSurvey ? stations.indices.filter { stations[$0].action == .photo && stations[$0].stops } : []
+            if isTimedSurvey { for i in stations.indices { stations[i].action = nil } }
             let waypoints = site.waypoints(stations)
             let timed = site.timed(waypoints, lineEnds: lineEnds, every: camera.mode.interval)
             if isTimedSurvey { photos = timed.count }
@@ -89,6 +88,15 @@ public enum Planner {
             }
         }
         return Mission(flights: flights, elevation: elevation.source, camera: Self.settings(plan, camera, chunks), survey: survey)
+    }
+
+    /// What a line keeps when the timer takes its photos: both ends, and where a road bends.
+    private static func timedLine(_ line: [Station]) -> [Station] {
+        line.indices.filter { $0 == 0 || $0 == line.count - 1 || line[$0].isBend }.map { index in
+            var station = line[index]
+            station.stops = !station.isBend || index == 0 || index == line.count - 1
+            return station
+        }
     }
 
     private static func settings(_ plan: FlightPlan, _ camera: Camera, _ chunks: [[Station]]) -> CameraSettings {
@@ -145,6 +153,8 @@ struct Station {
     var action: CameraAction?
     var stops: Bool
     var speed: Double
+    /// Where a road bends, which its lines need a waypoint for.
+    var isBend = false
     /// The ring or row this is part of.
     var pass: Int?
     /// Which of the cross's two lines this is part of.

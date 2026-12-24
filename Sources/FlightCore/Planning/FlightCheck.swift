@@ -18,8 +18,11 @@ public struct FlightCheck: Sendable {
     /// How high above the ground that straight line gets. Only a lost signal, a low battery
     /// or the pilot starts it; the route itself flies back over the ground.
     public private(set) var returnAboveGround = 0.0
-    /// The lowest ground on any straight line home, relative to take-off.
+    /// Where the straight line that gets that high starts.
+    private(set) var returnStart: Coordinate?
+    /// The lowest ground on any straight line home, relative to take-off, and where that line starts.
     private(set) var lowestOnReturn = 0.0
+    private(set) var lowestReturnStart: Coordinate?
 
     static let climbRate = 3.0
     /// Coming to rest at a waypoint and setting off again, in seconds.
@@ -84,7 +87,7 @@ public struct FlightCheck: Sendable {
                 let place = frame.coordinate(from * (Double(step) / Double(steps)))
                 if let ground = elevation.ground(at: place) {
                     returnHeight = max(returnHeight, ground - home + limits.clearance)
-                    lowestOnReturn = min(lowestOnReturn, ground - home)
+                    if ground - home < lowestOnReturn { (lowestOnReturn, lowestReturnStart) = (ground - home, waypoint.place) }
                 }
             }
         }
@@ -96,8 +99,8 @@ public struct FlightCheck: Sendable {
             let steps = max(1, Int(from.length / 5))
             for step in 0...steps {
                 let place = frame.coordinate(from * (Double(step) / Double(steps)))
-                if let ground = elevation.ground(at: place) {
-                    returnAboveGround = max(returnAboveGround, height + home - ground)
+                if let ground = elevation.ground(at: place), height + home - ground > returnAboveGround {
+                    (returnAboveGround, returnStart) = (height + home - ground, waypoint.place)
                 }
             }
         }

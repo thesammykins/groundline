@@ -6,7 +6,7 @@ extension Tower {
 
     /// Wider than the app offers, to keep a damaged or hand-written file from being planned.
     var isValid: Bool {
-        (0.1...40).contains(size) && (1...95).contains(height) && (1...max(height, 20)).contains(lowest) && (0.001...0.1).contains(detail)
+        (0.1...40).contains(size) && (1...130).contains(height) && (1...max(height, 20)).contains(lowest) && (0.001...0.1).contains(detail)
             && (-75...0).contains(tilt) && (12...120).contains(photosPerRing) && (0.3...0.95).contains(overlap)
     }
 

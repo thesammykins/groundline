@@ -15,8 +15,14 @@ public struct Mission: Sendable {
 
     /// How high above the ground Return to Home gets with that one setting. A flight that would
     /// have managed with a lower one gets higher than its own check says.
-    public var returnAboveGround: Double {
-        flights.map { max($0.check.returnAboveGround, returnHeight - $0.check.lowestOnReturn) }.max() ?? 0
+    public var returnAboveGround: Double { highestReturn?.aboveGround ?? 0 }
+
+    /// The straight line home that gets highest above the ground: where it starts, and how high.
+    public var highestReturn: (start: Coordinate, aboveGround: Double)? {
+        let height = returnHeight
+        return flights.flatMap { flight in
+            [(flight.check.returnStart, flight.check.returnAboveGround), (flight.check.lowestReturnStart, height - flight.check.lowestOnReturn)]
+        }.compactMap { start, aboveGround in start.map { ($0, aboveGround) } }.max { $0.1 < $1.1 }
     }
 
     /// Max Altitude to set in DJI Fly, with room for the route and for Return to Home.
@@ -112,11 +118,11 @@ public enum FlightIssue: Error, Sendable, Equatable {
         // Heights round away from the limit they break, so 118.3 m never reads as the 118 m allowed.
         return switch self {
         case .aboveCeiling(let height, let limit, _):
-            "Reaches \(m(height.rounded(.up))) above the ground. The most this ground data allows is \(m(limit))."
+            "Reaches \(m(height.rounded(.up))) above the ground. The limit here is \(m(limit))."
         case .belowClearance(let height, let limit, _):
             "Drops to \(m(height.rounded(.down))) above the ground. The least here is \(m(limit))."
-        case .belowTakeOff(let height, _):
-            "Drops to \(m(height.rounded(.down))) relative to take-off. DJI Fly needs at least 2 m, so take off from lower ground."
+        case .belowTakeOff:
+            "The drone can’t fly below where it takes off, and this route does. Take off from lower ground."
         case .beyondDJILimit(let height):
             "Climbs \(m(height)) above take-off. DJI drones stop at 500 m."
         case .noGroundData:
