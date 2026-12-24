@@ -1,5 +1,6 @@
 import FlightCore
 import SwiftUI
+import Synchronization
 import UniformTypeIdentifiers
 
 @main
@@ -22,17 +23,32 @@ struct PlanDocument: FileDocument {
 
     /// Nil until a place has been picked.
     var plan: FlightPlan?
+    let ground: SavedGround
 
-    init() {}
+    init() { ground = SavedGround(nil) }
 
     init(configuration: ReadConfiguration) throws {
         guard let data = configuration.file.regularFileContents else { throw CocoaError(.fileReadCorruptFile) }
-        plan = try JSONDecoder().decode(FlightPlan?.self, from: data)
+        let saved = try JSONDecoder().decode(SavedPlan.self, from: data)
+        (plan, ground) = (saved.plan, SavedGround(saved.ground))
     }
 
     func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        return FileWrapper(regularFileWithContents: try encoder.encode(plan))
+        return FileWrapper(regularFileWithContents: try encoder.encode(SavedPlan(plan: plan, ground: ground.grid)))
+    }
+}
+
+/// The last ground heights a document got. Shared by every version of its plan, because heights
+/// that come in later are not something to undo.
+final class SavedGround: Sendable {
+    private let latest: Mutex<ElevationGrid?>
+
+    init(_ grid: ElevationGrid?) { latest = Mutex(grid) }
+
+    var grid: ElevationGrid? {
+        get { latest.withLock { $0 } }
+        set { latest.withLock { $0 = newValue } }
     }
 }

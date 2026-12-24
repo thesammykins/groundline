@@ -48,6 +48,54 @@ public struct ElevationGrid: Sendable {
         let height = top * (1 - fy) + bottom * fy
         return height.isNaN ? nil : height
     }
+
+    /// Whether there are heights for 200 m around each of these places, enough to plan over.
+    public func covers(_ places: [Coordinate]) -> Bool {
+        places.allSatisfy { place in
+            let frame = LocalFrame(origin: place)
+            return [(-200.0, -200.0), (200, -200), (200, 200), (-200, 200)].allSatisfy { ground(at: frame.coordinate(Point($0.0, $0.1))) != nil }
+        }
+    }
+}
+
+extension ElevationGrid: Codable {
+    private enum CodingKeys: CodingKey { case source, columns, rows, west, north, cellLongitude, cellLatitude, heights }
+
+    /// Saved exactly as they came, so a plan opens with the same waypoints it was saved with.
+    public func encode(to encoder: any Encoder) throws {
+        var values = encoder.container(keyedBy: CodingKeys.self)
+        try values.encode(source, forKey: .source)
+        try values.encode(columns, forKey: .columns)
+        try values.encode(rows, forKey: .rows)
+        try values.encode(west, forKey: .west)
+        try values.encode(north, forKey: .north)
+        try values.encode(cellLongitude, forKey: .cellLongitude)
+        try values.encode(cellLatitude, forKey: .cellLatitude)
+        try values.encode(heights.withUnsafeBytes { Data($0) }, forKey: .heights)
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        source = try values.decode(ElevationSource.self, forKey: .source)
+        columns = try values.decode(Int.self, forKey: .columns)
+        rows = try values.decode(Int.self, forKey: .rows)
+        west = try values.decode(Double.self, forKey: .west)
+        north = try values.decode(Double.self, forKey: .north)
+        cellLongitude = try values.decode(Double.self, forKey: .cellLongitude)
+        cellLatitude = try values.decode(Double.self, forKey: .cellLatitude)
+        let data = try values.decode(Data.self, forKey: .heights)
+        let native = source.native
+        // A height in the wrong place is worse than none, so the cells have to be the dataset's own.
+        guard (2...10_000).contains(columns), (2...10_000).contains(rows), data.count == columns * rows * 4,
+              (-180...180).contains(west), (-90...90).contains(north),
+              abs(cellLongitude / native.width - 1) < 1e-6, abs(cellLatitude / native.height - 1) < 1e-6 else {
+            throw DecodingError.dataCorruptedError(forKey: .heights, in: values, debugDescription: "These are not ground heights")
+        }
+        heights = data.withUnsafeBytes { bytes in stride(from: 0, to: bytes.count, by: 4).map { bytes.loadUnaligned(fromByteOffset: $0, as: Float.self) } }
+        guard heights.allSatisfy(GeoTIFF.heights.contains) else {
+            throw DecodingError.dataCorruptedError(forKey: .heights, in: values, debugDescription: "These are not ground heights")
+        }
+    }
 }
 
 public enum ElevationSource: String, Sendable, Codable, CaseIterable {

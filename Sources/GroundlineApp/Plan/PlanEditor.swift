@@ -62,6 +62,11 @@ final class PlanEditor {
     private(set) var glidingTakeOff: Coordinate?
 
     @ObservationIgnored var onCommit: (FlightPlan) -> Void = { _ in }
+    /// Called when new ground heights are in `saved`.
+    @ObservationIgnored var onGround: () -> Void = {}
+    @ObservationIgnored private var saved = SavedGround(nil)
+    /// Whether the last request for heights failed. A site that is still covered then does not wait for another.
+    @ObservationIgnored private var isCutOff = false
     @ObservationIgnored private var lastSurvey: Survey?
     @ObservationIgnored private var lastRoad: Survey?
     @ObservationIgnored private var lastPoints: PointRoute?
@@ -95,7 +100,11 @@ final class PlanEditor {
     // MARK: Documents
 
     /// Shows the document's plan: on opening, and after undo or redo.
-    func show(_ new: FlightPlan?) {
+    func show(_ document: PlanDocument) {
+        saved = document.ground
+        // Gone back to a version saved without heights.
+        if saved.grid == nil, let ground { keep(ground) }
+        let new = document.plan
         guard new != plan else { return }
         let old = mode
         plan = new
@@ -745,26 +754,29 @@ final class PlanEditor {
     func loadGroundIfNeeded() {
         guard let plan else { return }
         let places = [plan.takeOff] + plan.places
+        loading?.cancel()
+        // Heights that came with the file, or before a change that has been undone.
+        if ground?.covers(places) != true, let last = saved.grid, last.covers(places) { return use(last, for: places) }
         // LiDAR is worth asking for again whenever the site changes: it may cover the new one.
-        if let ground, places == loadedPlaces || ground.source == .lidar5m && places.allSatisfy({ ground.reaches(200, around: $0) }) {
-            loading?.cancel()
+        if let ground, places == loadedPlaces || (ground.source == .lidar5m || isCutOff) && ground.covers(places) {
             isLoadingGround = false
             groundFailed = false
             return
         }
-        loading?.cancel()
         isLoadingGround = true
         groundFailed = false
         loading = Task {
             do {
                 let grid = try await Elevation.grid(takeOff: plan.takeOff, places: plan.places)
                 guard !Task.isCancelled else { return }
-                ground = grid
-                loadedPlaces = places
-                isLoadingGround = false
-                update()
+                isCutOff = false
+                keep(grid)
+                use(grid, for: places)
             } catch {
                 guard !Task.isCancelled else { return }
+                isCutOff = true
+                // Without a connection, heights that still cover the site are as good as they were.
+                if let ground, ground.covers(places) { return use(ground, for: places) }
                 isLoadingGround = false
                 groundFailed = true
                 (ground, loadedPlaces) = (nil, [])
@@ -772,6 +784,16 @@ final class PlanEditor {
                 problem = error.localizedDescription
             }
         }
+    }
+
+    private func keep(_ grid: ElevationGrid) {
+        saved.grid = grid
+        onGround()
+    }
+
+    private func use(_ grid: ElevationGrid, for places: [Coordinate]) {
+        (ground, loadedPlaces, isLoadingGround, groundFailed) = (grid, places, false, false)
+        update()
     }
 
     private static func square(_ half: Double, in frame: LocalFrame) -> [Coordinate] {
@@ -866,16 +888,6 @@ extension Route {
         case .orbit, .tower: "ring"
         case .facade: "row"
         case .points: "leg"
-        }
-    }
-}
-
-private extension ElevationGrid {
-    /// Whether there are heights this many metres out in every direction from a place.
-    func reaches(_ metres: Double, around place: Coordinate) -> Bool {
-        let frame = LocalFrame(origin: place)
-        return [(-1.0, -1.0), (1, -1), (1, 1), (-1, 1)].allSatisfy {
-            ground(at: frame.coordinate(Point($0.0 * metres, $0.1 * metres))) != nil
         }
     }
 }

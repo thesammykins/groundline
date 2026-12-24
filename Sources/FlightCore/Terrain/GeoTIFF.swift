@@ -11,6 +11,9 @@ struct GeoTIFF {
     let cellHeight: Double
     let samples: [Float]
 
+    /// Nowhere in Australia is outside this range.
+    static let heights: ClosedRange<Float> = -100...2_500
+
     private enum Tag: UInt16 {
         case width = 256, height = 257, bits = 258, compression = 259, stripOffsets = 273, samplesPerPixel = 277
         case rowsPerStrip = 278, stripByteCounts = 279, tileWidth = 322, tileHeight = 323, tileOffsets = 324
@@ -79,8 +82,7 @@ struct GeoTIFF {
                     let at = Int(offsets[block]) + (row * blockWidth + column) * 4
                     guard let bits = reader.uint32(at) else { throw Self.damaged }
                     let value = Float(bitPattern: bits)
-                    // Nowhere in Australia is outside this range.
-                    samples[(top + row) * width + left + column] = (-100...2_500).contains(value) ? value : .nan
+                    samples[(top + row) * width + left + column] = Self.heights.contains(value) ? value : .nan
                 }
             }
         }

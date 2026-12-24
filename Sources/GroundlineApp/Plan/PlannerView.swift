@@ -68,14 +68,16 @@ struct PlannerView: View {
                 if document.plan == nil { nameDocument(plan) }
                 document.plan = plan
             }
-            editor.show(document.plan)
+            editor.onGround = saveGround
+            editor.show(document)
             shown = extent
         }
         .onChange(of: document.plan) {
-            editor.show(document.plan)
+            editor.show(document)
             // Once the map has the size this mode gives it.
             Task { showPasses() }
         }
+        .onChange(of: ObjectIdentifier(document.ground)) { editor.show(document) }
         .onChange(of: document.plan?.takeOff) { _, takeOff in
             if let takeOff, !camera.shows(takeOff) { showPlan() }
         }
@@ -92,6 +94,14 @@ struct PlannerView: View {
         guard plan.name != FlightPlan.unnamed, let document = NSDocumentController.shared.currentDocument else { return }
         document.displayName = plan.name
         document.windowControllers.forEach { $0.synchronizeWindowTitleWithDocumentName() }
+    }
+
+    /// Has the document saved again for heights that came after its plan, without a step to undo.
+    private func saveGround() {
+        guard let document = NSDocumentController.shared.documents.first(where: { $0.undoManager === undoManager }) else { return }
+        // A locked plan that was only opened should not ask about changes nobody made.
+        if let file = document.fileURL, !FileManager.default.isWritableFile(atPath: file.path) { return }
+        document.updateChangeCount(.changeDone)
     }
 
     /// A plan stays where it was made, so somewhere else is a new one.

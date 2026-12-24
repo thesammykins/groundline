@@ -9,8 +9,10 @@ let usage = """
     """
 
 func load(_ path: String) async throws -> (FlightPlan, Mission) {
-    let plan = try JSONDecoder().decode(FlightPlan.self, from: Data(contentsOf: URL(filePath: path)))
-    let grid = try await Elevation.grid(takeOff: plan.takeOff, places: plan.places)
+    let saved = try JSONDecoder().decode(SavedPlan.self, from: Data(contentsOf: URL(filePath: path)))
+    guard let plan = saved.plan else { throw PlanError.invalid("There is no plan in this file yet") }
+    let ground = saved.ground.flatMap { $0.covers([plan.takeOff] + plan.places) ? $0 : nil }
+    let grid = if let ground { ground } else { try await Elevation.grid(takeOff: plan.takeOff, places: plan.places) }
     return (plan, try Planner.mission(for: plan, over: grid))
 }
 

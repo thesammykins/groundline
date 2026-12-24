@@ -71,6 +71,9 @@ Both datasets are from Geoscience Australia, so Groundline works in Australia on
 | 5 m LiDAR | It covers the whole site | 2 m |
 | 30 m radar | LiDAR has any gap | 10 m (90% of tested heights are within 9.8 m) |
 
+- A plan's file keeps the heights it was planned over (`SavedPlan`), so it opens, changes and sends without a connection.
+  Nothing on the site can move more than about 50 m outside the area it covered, because that needs new heights. Files from
+  before this get theirs the next time they open with a connection. The satellite picture is Apple's and is not kept.
 - The LiDAR service returns 0 m where it has no data, right beside real hills.
 - The LiDAR service can take 1 second or 30 for the same request.
 - Requests must line up with a dataset's own grid. Otherwise the service shifts heights by up to half a cell, which was

@@ -65,7 +65,10 @@ extension Planner {
         for x in stride(from: low.x, through: high.x, by: step) {
             for y in stride(from: low.y, through: high.y, by: step) {
                 let spot = Point(x, y), place = frame.coordinate(spot)
-                if let ground = elevation.ground(at: place), ground < lowest - 3, plan.isClear(place, by: max(6, across / 25)) { spots.append(spot) }
+                // Only where there are heights all around, so moving there never needs a connection.
+                if let ground = elevation.ground(at: place), ground < lowest - 3, plan.isClear(place, by: max(6, across / 25)), elevation.covers([place]) {
+                    spots.append(spot)
+                }
             }
         }
         spots.sort { $0.length < $1.length }
