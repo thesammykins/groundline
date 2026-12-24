@@ -231,6 +231,7 @@ private final class HandlesView: NSView {
                     places.append((.side(index), CGPoint(x: (corner.x + next.x) / 2, y: (corner.y + next.y) / 2)))
                 }
             }
+            if let crossing = survey.crossing { places.append((.crossing, projection.point(MKMapPoint(crossing)))) }
         case .points(let route):
             places += route.stops.enumerated().map { (.stop($0.offset), projection.point(MKMapPoint($0.element.place))) }
         case .orbit(let orbit):
@@ -311,7 +312,7 @@ private final class HandlesView: NSView {
         drag = (handle, offset, false)
         switch handle {
         case .corner(let index), .stop(let index): editor.selection = index
-        case .takeOff, .side, .centre, .edge, .left, .right, .wall, .passes: break
+        case .takeOff, .side, .crossing, .centre, .edge, .left, .right, .wall, .passes: break
         }
         NSCursor.closedHand.set()
     }
@@ -386,6 +387,8 @@ private final class HandlesView: NSView {
                 pen.dot(point, 5.5, isSelected ? accent : .white, isSelected ? .white : .black.withAlphaComponent(0.6))
             case .side:
                 pen.dot(point, 3, .white.withAlphaComponent(0.7), Pen.casing, width: 1)
+            case .crossing:
+                pen.dot(point, 6, .white, .systemOrange, width: 2)
             case .stop(let index):
                 let isSelected = index == scene.selection
                 pen.dot(point, 10, isSelected ? accent : .white, isSelected ? .white : accent, width: 2)
@@ -399,7 +402,8 @@ private final class HandlesView: NSView {
             }
         }
         if let cursor = scene.cursor, let path = scene.path {
-            pen.dot(projection.point(path.sample(at: cursor).place), 5.5, accent, .white, width: 2)
+            let here = path.sample(at: cursor)
+            pen.dot(projection.point(here.place), 5.5, here.isOnCross ? .systemOrange : accent, .white, width: 2)
         }
     }
 
@@ -439,30 +443,37 @@ private final class HandlesView: NSView {
             pen.stroke(outline, .white, 2)
         }
         guard let path = scene.path else { return }
-        if case .survey(let survey) = plan.route, let shape = scene.survey,
-           let corners = path.footprint(at: scene.cursor ?? path.middle, survey, shape) {
-            let photo = CGMutablePath()
-            photo.addLines(between: corners.map(projection.point))
-            photo.closeSubpath()
-            pen.context.addPath(photo)
-            pen.context.setFillColor(accent.withAlphaComponent(0.25).cgColor)
-            pen.context.fillPath()
-            pen.stroke(photo, accent, 1)
+        func colour(_ isOnCross: Bool) -> NSColor { isOnCross ? .systemOrange : accent }
+        if case .survey(let survey) = plan.route, let shape = scene.survey {
+            for along in scene.cursor.map({ [$0] }) ?? path.examples {
+                guard let corners = path.footprint(at: along, survey, shape) else { continue }
+                let photo = CGMutablePath(), colour = colour(path.sample(at: along).isOnCross)
+                photo.addLines(between: corners.map(projection.point))
+                photo.closeSubpath()
+                pen.context.addPath(photo)
+                pen.context.setFillColor(colour.withAlphaComponent(0.25).cgColor)
+                pen.context.fillPath()
+                pen.stroke(photo, colour, 1)
+            }
         }
-        let whole = CGMutablePath(), outside = CGMutablePath()
+        let whole = CGMutablePath(), cross = CGMutablePath(), outside = CGMutablePath()
         let points = path.samples.map { projection.point($0.place) }
         whole.addLines(between: points)
-        for i in path.samples.indices.dropFirst() where path.samples[i].isOutside || path.samples[i - 1].isOutside {
-            outside.addLines(between: [points[i - 1], points[i]])
+        for i in path.samples.indices.dropFirst() {
+            let leg = [points[i - 1], points[i]]
+            if path.samples[i].isOutside || path.samples[i - 1].isOutside {
+                outside.addLines(between: leg)
+            } else if path.samples[i].isOnCross { cross.addLines(between: leg) }
         }
         pen.stroke(whole, Pen.casing, 4)
         pen.stroke(whole, accent, 2)
+        pen.stroke(cross, .systemOrange, 2)
         pen.stroke(outside, .systemRed, 2.5)
-        for place in path.timed { pen.dot(projection.point(place), 1.5, .white, accent, width: 1) }
+        for photo in path.timed { pen.dot(projection.point(photo.place), 1.5, .white, colour(photo.isOnCross), width: 1) }
         for mark in path.marks {
             switch mark.kind {
-            case .photo: pen.dot(projection.point(mark.place), 1.5, .white, accent, width: 1)
-            case .added: pen.dot(projection.point(mark.place), 2.5, .white, accent)
+            case .photo: pen.dot(projection.point(mark.place), 1.5, .white, colour(mark.isOnCross), width: 1)
+            case .added: pen.dot(projection.point(mark.place), 2.5, .white, colour(mark.isOnCross))
             case .stop: break
             }
         }

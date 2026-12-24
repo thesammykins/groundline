@@ -42,12 +42,18 @@ public struct Flight: Sendable {
     public let photos: Int?
     /// Where the timer takes a timed survey's photos.
     public let timed: [TimedPhoto]
+
+    /// How many of the photos are on a map's cross, with the camera tilted.
+    public var photosOnCross: Int {
+        waypoints.count { $0.action == .photo && $0.cross != nil } + timed.count(where: \.isOnCross)
+    }
 }
 
 public struct TimedPhoto: Sendable {
     public let place: Coordinate
     /// The timer cannot be stopped between lines, so it also fires in the turns.
     public let isInTurn: Bool
+    public let isOnCross: Bool
 }
 
 public struct Waypoint: Sendable {
@@ -64,6 +70,11 @@ public struct Waypoint: Sendable {
     public let stops: Bool
     /// The ring or row this is part of.
     public let pass: Int?
+    /// Which of a map's two cross lines this is part of.
+    public let cross: Int?
+
+    /// Whether the leg to the next waypoint is on one of the cross's lines, not in the turn between them.
+    public func isOnCross(to next: Waypoint) -> Bool { cross != nil && cross == next.cross }
 }
 
 /// DJI Fly does one of these at a waypoint, never two.

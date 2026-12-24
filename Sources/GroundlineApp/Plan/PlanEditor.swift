@@ -22,6 +22,8 @@ final class PlanEditor {
         /// The middle of the side after this corner. Dragging it makes a new corner.
         case side(Int)
         case stop(Int)
+        /// Where a map's cross meets.
+        case crossing
         /// The middle of a subject with rings around it, and an orbit's edge.
         case centre
         case edge
@@ -251,6 +253,10 @@ final class PlanEditor {
                 plan.route = .survey(survey)
                 result = .corner(i + 1)
                 selection = i + 1
+            case (.crossing, .survey(var survey)):
+                survey.cross = .init(middle: place)
+                survey.cross = .init(middle: survey.crossing)  // Pulled past the edge, it stays inside.
+                plan.route = .survey(survey)
             case (.stop(let i), .points(var route)):
                 route.stops[i].place = place
                 plan.route = .points(route)
@@ -284,6 +290,9 @@ final class PlanEditor {
             default: break
             }
         }
+        // The cross can be on another battery than the one shown.
+        if handle == .crossing, let flights = mission?.flights, flights.indices.contains(flight), flights[flight].photosOnCross == 0,
+           let first = flights.firstIndex(where: { $0.photosOnCross > 0 }) { flight = first }
         return result
     }
 

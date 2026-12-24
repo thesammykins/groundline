@@ -86,6 +86,9 @@ struct PlanSettings: View {
         choice("Take", selection: survey.isTimed, from: [(false, "Photos"), (true, "Timed")]) { isTimed in
             editor.changeSurvey { $0.isTimed = isTimed }
         }
+        if survey.purpose == .map {
+            toggle("Tilted Pass", survey.cross != nil) { isOn in editor.changeSurvey { $0.cross = isOn ? .init() : nil } }
+        }
         photoSize
         let detail = editor.plan?.pixel(from: survey.height) ?? 0
         slider("Detail", perPixel(detail), detail, in: editor.details, step: 0.00001) { editor.setSurveyDetail($0) }
@@ -226,6 +229,8 @@ struct PlanSettings: View {
                     let photos = mission.flights.reduce(0) { $0 + ($1.photos ?? 0) }
                     let inTurns = mission.flights.reduce(0) { $0 + $1.timed.count(where: \.isInTurn) }
                     row("Photos", photos.formatted() + (inTurns > 0 ? ", \(inTurns.formatted()) in turns" : ""))
+                    let tilted = mission.flights.reduce(0) { $0 + $1.photosOnCross }
+                    if tilted > 0 { row("Tilted", "\(tilted.formatted()), \(percent(Double(tilted) / Double(photos)))") }
                 }
                 if mission.flights.count > 1 {
                     let minutes = Int(checks.reduce(0) { $0 + $1.minutes }.rounded(.up))

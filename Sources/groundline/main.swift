@@ -42,7 +42,7 @@ do {
             let c = flight.check
             let turns = flight.timed.count { $0.isInTurn }
             print("""
-                flight \(index + 1): \(flight.waypoints.count) points, \(flight.photos.map { "\($0) photos" } ?? "video")\(turns > 0 ? " (\(turns) in turns)" : ""), \(m(c.distance)), \(Int(c.minutes.rounded(.up))) min
+                flight \(index + 1): \(flight.waypoints.count) points, \(flight.photos.map { "\($0) photos" } ?? "video")\(turns > 0 ? " (\(turns) in turns)" : "")\(flight.photosOnCross > 0 ? " (\(flight.photosOnCross) tilted)" : ""), \(m(c.distance)), \(Int(c.minutes.rounded(.up))) min
                   above ground \(m(c.lowestAboveGround)) to \(m(c.highestAboveGround)), above take-off up to \(m(c.highestAboveTakeOff))
                   set in DJI Fly: max altitude \(m(max(c.highestAboveTakeOff, c.returnHeight) + 10)), return height \(m(c.returnHeight)) (up to \(m(c.returnAboveGround)) above ground)
                 """)

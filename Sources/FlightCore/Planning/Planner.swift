@@ -147,6 +147,8 @@ struct Station {
     var speed: Double
     /// The ring or row this is part of.
     var pass: Int?
+    /// Which of the cross's two lines this is part of.
+    var cross: Int?
     /// Where a pass keeps its own height: the legs between are straight, not ground-following.
     var isLevel = false
 
@@ -255,7 +257,7 @@ struct Site {
                            aboveGround: a.aboveGround + (b.aboveGround - a.aboveGround) * t,
                            tilt: b.tilt, facing: b.facing, stops: false,
                            speed: a.isOnRoute && b.isOnRoute ? min(a.speed, b.speed) : Self.transitSpeed,
-                           pass: a.pass == nil ? nil : b.pass)
+                           pass: a.pass == nil ? nil : b.pass, cross: a.cross == b.cross ? b.cross : nil)
         }
     }
 
@@ -321,7 +323,7 @@ struct Site {
             }
             return Waypoint(place: frame.coordinate(station.point), height: height, aboveGround: station.aboveGround,
                             speed: max(speed, Self.slowest), tilt: station.tilt, facing: station.facing,
-                            action: station.action, stops: station.stops, pass: station.pass)
+                            action: station.action, stops: station.stops, pass: station.pass, cross: station.cross)
         }
     }
 
@@ -337,11 +339,11 @@ struct Site {
             clock += flying
             while Double(photos.count) * interval <= clock {
                 let t = (Double(photos.count) * interval - start) / flying
-                photos.append(TimedPhoto(place: frame.coordinate(from + (to - from) * t), isInTurn: isInTurn))
+                photos.append(TimedPhoto(place: frame.coordinate(from + (to - from) * t), isInTurn: isInTurn, isOnCross: a.isOnCross(to: b)))
             }
             if b.stops {
                 clock += FlightCheck.stop
-                while Double(photos.count) * interval <= clock { photos.append(TimedPhoto(place: b.place, isInTurn: true)) }
+                while Double(photos.count) * interval <= clock { photos.append(TimedPhoto(place: b.place, isInTurn: true, isOnCross: false)) }
             }
         }
         return photos

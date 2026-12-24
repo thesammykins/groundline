@@ -161,6 +161,15 @@ public struct Survey: Sendable, Codable, Equatable {
         case model
     }
 
+    /// Two more lines over a map, at right angles, with the camera tilted. Photos that all look
+    /// straight down can bend flat ground into a dome.
+    public struct Cross: Sendable, Codable, Equatable {
+        /// Where the pilot moved it. Nil is the middle of the area; `Survey.crossing` works that out.
+        public var middle: Coordinate?
+
+        public init(middle: Coordinate? = nil) { self.middle = middle }
+    }
+
     public var purpose: Purpose
     public var area: [Coordinate]
     /// Above the ground, in metres.
@@ -174,12 +183,16 @@ public struct Survey: Sendable, Codable, Equatable {
     /// The pilot starts the camera's own timer, so a line only needs waypoints at its ends and
     /// where the ground bends. Otherwise every photo has a waypoint of its own.
     public var isTimed: Bool
+    /// Only a map flies it. Every photo for a model is tilted already.
+    public var cross: Cross?
 
     /// Camera tilt: -90 is straight down.
     public var tilt: Double { purpose == .map ? -90 : -65 }
+    /// Studies that added tilted photos to straight-down ones did best 20 to 35 degrees off straight down.
+    public static let crossTilt = -60.0
 
     public init(purpose: Purpose, area: [Coordinate], height: Double, frontOverlap: Double = 0.8,
-                sideOverlap: Double? = nil, bearing: Double? = nil, lens: Lens.ID? = nil, isTimed: Bool = true) {
+                sideOverlap: Double? = nil, bearing: Double? = nil, lens: Lens.ID? = nil, isTimed: Bool = true, cross: Cross? = Cross()) {
         self.purpose = purpose
         self.area = area
         self.height = height
@@ -188,17 +201,21 @@ public struct Survey: Sendable, Codable, Equatable {
         self.bearing = bearing
         self.lens = lens
         self.isTimed = isTimed
+        self.cross = cross
     }
 
     public init(from decoder: any Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
+        let purpose = try values.decode(Purpose.self, forKey: .purpose)
         try self.init(
-            purpose: values.decode(Purpose.self, forKey: .purpose), area: values.decode([Coordinate].self, forKey: .area),
+            purpose: purpose, area: values.decode([Coordinate].self, forKey: .area),
             height: values.decode(Double.self, forKey: .height), frontOverlap: values.decode(Double.self, forKey: .frontOverlap),
             sideOverlap: values.decode(Double.self, forKey: .sideOverlap), bearing: values.decodeIfPresent(Double.self, forKey: .bearing),
             lens: values.decodeIfPresent(Lens.ID.self, forKey: .lens),
             // Plans saved before there was a choice have a waypoint for every photo.
-            isTimed: values.decodeIfPresent(Bool.self, forKey: .isTimed) ?? false)
+            isTimed: values.decodeIfPresent(Bool.self, forKey: .isTimed) ?? false,
+            // A map saved without a cross stays that way. One first made from a saved model is new.
+            cross: values.decodeIfPresent(Cross.self, forKey: .cross) ?? (purpose == .map ? nil : Cross()))
     }
 }
 

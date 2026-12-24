@@ -4,7 +4,8 @@ Plans photogrammetry flights for DJI Fly drones and puts them on a DJI RC over U
 ground itself, so on a hill the drone can climb well past 120 m above take-off while staying under 120 m above the ground.
 
 It plans parallel lines over an area, points placed by hand, and close passes for a 3D model or a Gaussian splat: rings
-around a house or tank (`Orbit`), rings up a mast or silo (`Tower`) and rows past one side of a building (`Facade`).
+around a house or tank (`Orbit`), rings up a mast or silo (`Tower`) and rows past one side of a building (`Facade`). A map also
+flies two tilted lines that cross over the area, unless `Tilted Pass` is off.
 
 `FlightCore` does the work. `GroundlineApp` is the Mac app and `groundline` is a command line over the same code.
 
@@ -33,6 +34,8 @@ swift run groundline send site.json 1 <mission>  # replace a mission with flight
   A survey stores its height, so `PlanEditor` moves that when the lens or drone changes, as far as the limits allow.
 - **A timed survey only has waypoints at the ends of lines** and where the ground bends, so it needs far fewer flights. The timer
   keeps its own pace, so the whole line flies at the speed its closest two photos need. It also fires in the turns.
+- **Photos that all look straight down can bend flat ground into a dome.** `Survey.cross` adds two lines with the camera 60° down,
+  about a tenth of the photos. They come last, in the order that adds the least flying. A map saved without `cross` opens without it.
 - **Rings and rows go below the clearance setting**, down to 5 m above LiDAR ground or 15 m above radar ground, because they
   have to see under the eaves. `Mission.lowPasses` warns, since the ground data has no trees, buildings or wires. The trips there
   and back, and Return Height, keep the clearance and also clear the subject: see `FlightPlan.tripLimits`.

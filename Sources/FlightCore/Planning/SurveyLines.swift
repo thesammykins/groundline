@@ -34,7 +34,10 @@ struct SurveyLines {
         let bearing = survey.bearing ?? Self.quickestBearing(over: area, survey, camera: camera, site: site)
         var chunks = Self.lines(over: area, survey, bearing: bearing, camera: camera, site: site)
         if survey.purpose == .model { chunks += Self.lines(over: area, survey, bearing: bearing + 90, camera: camera, site: site) }
-        guard !chunks.isEmpty else { throw .invalid("The area is too small to map from this height") }
+        guard let last = chunks.last?.last else { throw .invalid("The area is too small to map from this height") }
+        if let crossing = survey.crossing {
+            chunks += Self.cross(at: site.frame.point(crossing), over: area, survey, bearing: bearing, after: last.point, camera: camera, site: site)
+        }
         self.chunks = chunks
         shape = SurveyShape(bearing: bearing, pixel: camera.pixel(from: survey.height), coversAcross: 2 * camera.across * survey.height,
                             coversAlong: 2 * camera.along * survey.height, speed: chunks.joined().map(\.speed).max()!)
@@ -47,20 +50,17 @@ struct SurveyLines {
         let flat = 2 * camera.across * survey.height * (1 - survey.sideOverlap)
         let right = turned.map(\.x).max()! + flat
         let across = Point(1, 0).rotated(clockwise: bearing)
+        // A tilted camera looks ahead, so it has to start further back.
+        let step = 2 * camera.along * survey.height * (1 - survey.frontOverlap), lead = step + survey.height * tan((90 + survey.tilt) * .pi / 180)
         var lines: [[Station]] = []
         var x = turned.map(\.x).min()! - flat
         while true {
             let spans = Self.spans(of: turned, near: x, within: flat)
             for span in spans {
                 let forward = lines.count.isMultiple(of: 2)
-                var line = photos(on: span, x: x, forward: forward, survey, bearing: bearing, camera: camera, site: site)
-                line[0].stops = true
-                line[line.count - 1].stops = true
-                if survey.isTimed {
-                    let slowest = line.map(\.speed).min()!
-                    for i in line.indices { line[i].speed = slowest }
-                }
-                lines.append(line)
+                // Photos start and end outside the area so its edges are seen from as many places as its middle.
+                let (start, end) = forward ? (span.lowerBound - lead, span.upperBound + step) : (span.upperBound + lead, span.lowerBound - step)
+                lines.append(line(from: start, to: end, x: x, tilt: survey.tilt, survey, bearing: bearing, camera: camera, site: site))
             }
             guard x < right else { return lines }
 
@@ -79,24 +79,26 @@ struct SurveyLines {
         }
     }
 
-    /// Photos start and end outside the area so its edges are seen from as many places as its middle.
-    private static func photos(on span: ClosedRange<Double>, x: Double, forward: Bool, _ survey: Survey, bearing: Double,
-                               camera: Camera, site: Site) -> [Station] {
-        let direction = Point(0, forward ? 1 : -1).rotated(clockwise: bearing)
-        let flat = 2 * camera.along * survey.height * (1 - survey.frontOverlap)
-        // A tilted camera looks ahead, so it has to start further back.
-        let lead = flat + survey.height * tan((90 + survey.tilt) * .pi / 180)
-        var y = forward ? span.lowerBound - lead : span.upperBound + lead
-        let end = forward ? span.upperBound + flat : span.lowerBound - flat
-        var line: [Station] = []
+    /// Photos all the way from `start` to at least `end`, on the line at `x` for this bearing.
+    static func line(from start: Double, to end: Double, x: Double, tilt: Double, _ survey: Survey, bearing: Double,
+                     camera: Camera, site: Site) -> [Station] {
+        let forward = end > start, direction = Point(0, forward ? 1 : -1).rotated(clockwise: bearing)
+        var line: [Station] = [], y = start
         while true {
             let p = Point(x, y).rotated(clockwise: bearing)
             let gap = site.spacing(at: p, towards: direction, height: survey.height, reach: camera.along, overlap: survey.frontOverlap)
-            line.append(Station(point: p, aboveGround: survey.height, tilt: survey.tilt, facing: .path, action: .photo, stops: false,
+            line.append(Station(point: p, aboveGround: survey.height, tilt: tilt, facing: .path, action: .photo, stops: false,
                                 speed: min(Site.transitSpeed, gap / camera.mode.interval)))
-            if forward ? y >= end : y <= end { return line }
+            if forward ? y >= end : y <= end { break }
             y += forward ? gap : -gap
         }
+        line[0].stops = true
+        line[line.count - 1].stops = true
+        if survey.isTimed {
+            let slowest = line.map(\.speed).min()!
+            for i in line.indices { line[i].speed = slowest }
+        }
+        return line
     }
 
     /// Tries a line direction every 15 degrees and along each edge. Turns cost time, and so
@@ -144,7 +146,7 @@ struct SurveyLines {
     }
 
     /// Where a line at `x` is inside the polygon.
-    private static func spans(of polygon: [Point], at x: Double) -> [ClosedRange<Double>] {
+    static func spans(of polygon: [Point], at x: Double) -> [ClosedRange<Double>] {
         var crossings: [Double] = []
         for i in polygon.indices {
             let a = polygon[i], b = polygon[(i + 1) % polygon.count]

@@ -76,6 +76,7 @@ struct ProfileView: View {
                     let here = path.sample(at: cursor)
                     Text("\(metres(here.aboveGround)) above ground").foregroundStyle(here.isOutside ? .red : .primary)
                     Text("\(metres(here.height - path.home)) above take-off")
+                    if case .survey(let survey) = plan.route { camera(here.isOnCross ? Survey.crossTilt : survey.tilt) }
                 } else {
                     key("\(metres(plan.limits.ceiling)) above ground", dash: [])
                     key("\(metres(plan.limits.ceiling)) above take-off", dash: [2, 3])
@@ -84,6 +85,10 @@ struct ProfileView: View {
             .monospacedDigit()
             .foregroundStyle(.secondary)
         }
+    }
+
+    private func camera(_ tilt: Double) -> some View {
+        Text(tilt == -90 ? "camera straight down" : "camera \(Int(-tilt))° down")
     }
 
     private func key(_ text: String, dash: [CGFloat]) -> some View {
@@ -195,13 +200,23 @@ struct ProfileView: View {
         context.stroke(trace { _ in path.home + ceiling }, with: .color(.secondary), style: StrokeStyle(lineWidth: 1, dash: [2, 4]))
         context.stroke(trace { $0.ground + ceiling }, with: .color(.secondary), lineWidth: 1)
 
-        var inside = Path(), outside = Path()
+        var inside = Path(), cross = Path(), outside = Path()
         for (a, b) in zip(path.samples, path.samples.dropFirst()) {
             let from = CGPoint(x: scale.x(a.along), y: scale.y(a.height)), to = CGPoint(x: scale.x(b.along), y: scale.y(b.height))
-            if a.isOutside || b.isOutside { outside.move(to: from); outside.addLine(to: to) } else { inside.move(to: from); inside.addLine(to: to) }
+            if a.isOutside || b.isOutside {
+                outside.move(to: from)
+                outside.addLine(to: to)
+            } else if b.isOnCross {
+                cross.move(to: from)
+                cross.addLine(to: to)
+            } else {
+                inside.move(to: from)
+                inside.addLine(to: to)
+            }
         }
         let style = StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round)
         context.stroke(inside, with: .color(.accentColor), style: style)
+        context.stroke(cross, with: .color(.orange), style: style)
         context.stroke(outside, with: .color(.red), style: style)
 
         if case .points = editor.plan?.route {
@@ -225,14 +240,14 @@ struct ProfileView: View {
         }
         if let cursor = editor.cursor {
             let here = path.sample(at: cursor)
-            dot(at: CGPoint(x: scale.x(here.along), y: scale.y(here.height)), radius: 4.5, filled: true, in: &context)
+            dot(at: CGPoint(x: scale.x(here.along), y: scale.y(here.height)), radius: 4.5, filled: true, here.isOnCross ? .orange : .accentColor, in: &context)
         }
     }
 
-    private func dot(at centre: CGPoint, radius: Double, filled: Bool, in context: inout GraphicsContext) {
+    private func dot(at centre: CGPoint, radius: Double, filled: Bool, _ colour: Color = .accentColor, in context: inout GraphicsContext) {
         let circle = Path(ellipseIn: CGRect(x: centre.x - radius, y: centre.y - radius, width: radius * 2, height: radius * 2))
-        context.fill(circle, with: .color(filled ? .accentColor : Color(nsColor: .windowBackgroundColor)))
-        context.stroke(circle, with: .color(.accentColor), lineWidth: 1.5)
+        context.fill(circle, with: .color(filled ? colour : Color(nsColor: .windowBackgroundColor)))
+        context.stroke(circle, with: .color(colour), lineWidth: 1.5)
     }
 }
 
