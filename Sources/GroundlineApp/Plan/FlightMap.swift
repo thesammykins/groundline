@@ -427,13 +427,22 @@ private final class HandlesView: NSView {
         }
     }
 
-    /// The shown flight over the others, and the area it covers.
+    /// The shown flight over the others, and the area it covers. A map's cross is orange on all of them.
     private func drawFlight(_ plan: FlightPlan, _ projection: Projection, _ pen: Pen) {
         let accent = NSColor.controlAccentColor
+        func cross(of path: FlightPath) -> CGPath {
+            let cross = CGMutablePath()
+            for (from, to) in zip(path.samples, path.samples.dropFirst()) where to.isOnCross {
+                cross.addLines(between: [projection.point(from.place), projection.point(to.place)])
+            }
+            return cross
+        }
         for (index, path) in scene.paths.enumerated() where index != min(scene.flight, scene.paths.count - 1) {
             let line = CGMutablePath()
             line.addLines(between: path.samples.map { projection.point($0.place) })
             pen.stroke(line, .white.withAlphaComponent(0.45), 1)
+            pen.stroke(cross(of: path), Pen.casing, 4)
+            pen.stroke(cross(of: path), .systemOrange, 2)
         }
         if case .survey(let survey) = plan.route {
             let outline = CGMutablePath()
@@ -456,18 +465,15 @@ private final class HandlesView: NSView {
                 pen.stroke(photo, colour, 1)
             }
         }
-        let whole = CGMutablePath(), cross = CGMutablePath(), outside = CGMutablePath()
+        let whole = CGMutablePath(), outside = CGMutablePath()
         let points = path.samples.map { projection.point($0.place) }
         whole.addLines(between: points)
-        for i in path.samples.indices.dropFirst() {
-            let leg = [points[i - 1], points[i]]
-            if path.samples[i].isOutside || path.samples[i - 1].isOutside {
-                outside.addLines(between: leg)
-            } else if path.samples[i].isOnCross { cross.addLines(between: leg) }
+        for i in path.samples.indices.dropFirst() where path.samples[i].isOutside || path.samples[i - 1].isOutside {
+            outside.addLines(between: [points[i - 1], points[i]])
         }
         pen.stroke(whole, Pen.casing, 4)
         pen.stroke(whole, accent, 2)
-        pen.stroke(cross, .systemOrange, 2)
+        pen.stroke(cross(of: path), .systemOrange, 2)
         pen.stroke(outside, .systemRed, 2.5)
         for photo in path.timed { pen.dot(projection.point(photo.place), 1.5, .white, colour(photo.isOnCross), width: 1) }
         for mark in path.marks {
