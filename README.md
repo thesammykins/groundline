@@ -3,9 +3,17 @@
 Plans photogrammetry flights for DJI Fly drones and puts them on a DJI RC over USB. Flights hold their height above the
 ground itself, so on a hill the drone can climb well past 120 m above take-off while staying under 120 m above the ground.
 
-It plans parallel lines over an area, points placed by hand, and close passes for a 3D model or a Gaussian splat: rings
-around a house or tank (`Orbit`), rings up a mast or silo (`Tower`) and rows past one side of a building (`Facade`). A map also
-flies two tilted lines that cross over the area, unless `Tilted Pass` is off.
+The app asks where you are flying, then what you are capturing:
+
+| In the app | In the code | Flies |
+| --- | --- | --- |
+| Land | `Survey`, `map` | Lines over an area, and two tilted lines that cross it unless `Tilted Pass` is off |
+| Block | `Survey`, `model` | Two crossed sets of lines over an area, with the camera tilted |
+| Road | `Survey`, `road` | At least three lines along a road, creek or fence, around its bends |
+| House | `Orbit` | Rings around a house or tank, for a 3D model or a Gaussian splat |
+| Tower | `Tower` | Rings up a mast or silo |
+| Wall | `Facade` | Rows past one side of a building |
+| Points | `PointRoute` | Points placed by hand |
 
 `FlightCore` does the work. `GroundlineApp` is the Mac app and `groundline` is a command line over the same code.
 
@@ -23,6 +31,9 @@ swift run groundline send site.json 1 <mission>  # replace a mission with flight
 - **Every flight starts and ends above take-off.** DJI Fly climbs straight up to the first waypoint's height. If that
   waypoint is up a hill, the climb alone can break the ceiling.
 - **Return to Home flies a straight line**, not the route. `FlightCheck.returnAboveGround` says how high that gets.
+- **`Planner.fix` only offers what it has planned again.** It moves take-off to lower ground, or flies less of a tower that is too
+  tall. On a steep hill no take-off point may keep Return to Home under the ceiling. Then it offers the best one if that is at
+  least 15% lower, and the warning stays.
 - **DJI Fly does not write the format DJI documents.** It uses the `uav.com` namespace, one photo per waypoint and
   `parallel` action groups. A camera tilt and a photo at the same waypoint give a photo at the wrong angle.
 - **DJI Fly has no import.** It only lists missions it made, so `Controller` replaces the file of one of those, after backing
@@ -61,6 +72,7 @@ Both datasets are from Geoscience Australia, so Groundline works in Australia on
 | 30 m radar | LiDAR has any gap | 10 m (90% of tested heights are within 9.8 m) |
 
 - The LiDAR service returns 0 m where it has no data, right beside real hills.
+- The LiDAR service can take 1 second or 30 for the same request.
 - Requests must line up with a dataset's own grid. Otherwise the service shifts heights by up to half a cell, which was
   24 m on a steep hill.
 - Neither has trees, buildings or wires. The clearance setting has to cover those.

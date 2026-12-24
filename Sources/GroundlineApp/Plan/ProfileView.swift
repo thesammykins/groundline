@@ -4,7 +4,7 @@ import SwiftUI
 /// The flight from the side: the hill, the ceiling above it and the route between them.
 /// Dragging a stop, or a survey's whole line, sets its height above the ground.
 struct ProfileView: View {
-    @Bindable var editor: PlanEditor
+    let editor: PlanEditor
     @State private var drag: Drag?
     @State private var isOverHandle = false
 
@@ -22,81 +22,16 @@ struct ProfileView: View {
     }
 
     var body: some View {
-        VStack(spacing: 4) {
-            GeometryReader { space in
-                if let path = editor.path, let plan = editor.plan {
-                    let scale = Scale(path, ceiling: plan.limits.ceiling, size: space.size)
-                    Canvas { context, _ in draw(path, ceiling: plan.limits.ceiling, scale, in: &context) }
-                        .contentShape(.rect)
-                        .gesture(dragging(path, scale))
-                        .onContinuousHover { hover($0, path, scale) }
-                        .pointerStyle(isOverHandle || drag != nil ? .rowResize : .default)
-                        .accessibilityLabel("Height along the flight")
-                }
+        GeometryReader { space in
+            if let path = editor.path, let plan = editor.plan {
+                let scale = Scale(path, ceiling: plan.limits.ceiling, size: space.size)
+                Canvas { context, _ in draw(path, ceiling: plan.limits.ceiling, scale, in: &context) }
+                    .contentShape(.rect)
+                    .gesture(dragging(path, scale))
+                    .onContinuousHover { hover($0, path, scale) }
+                    .pointerStyle(isOverHandle || drag != nil ? .rowResize : .default)
+                    .accessibilityLabel("Height along the flight")
             }
-            .frame(height: 150)
-            HStack(spacing: 12) {
-                Button(editor.isPlaying ? "Stop" : "Play") { editor.isPlaying ? editor.stop() : editor.play() }
-                    .disabled(editor.path == nil)
-                if editor.paths.count > 1 { flights.onChange(of: editor.flight) { editor.stop() } }
-                Spacer()
-                reading
-            }
-            .frame(height: 24)  // The same with and without the flight picker, so the map never jumps.
-            .font(.callout)
-            .padding(.horizontal, 12)
-        }
-        .padding(.bottom, 10)
-    }
-
-    /// A button for each flight, or arrows once there are too many to fit.
-    @ViewBuilder private var flights: some View {
-        if editor.paths.count < 9 {
-            Picker("Flight", selection: $editor.flight) {
-                ForEach(editor.paths.indices, id: \.self) { Text("\($0 + 1)").tag($0) }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .fixedSize()
-        } else {
-            HStack(spacing: 4) {
-                Button("Previous Flight", systemImage: "chevron.left") { editor.flight -= 1 }.disabled(editor.flight == 0)
-                Text("\(editor.flight + 1) of \(editor.paths.count)").monospacedDigit().frame(minWidth: 56)
-                Button("Next Flight", systemImage: "chevron.right") { editor.flight += 1 }.disabled(editor.flight == editor.paths.count - 1)
-            }
-            .labelStyle(.iconOnly)
-            .buttonStyle(.borderless)
-        }
-    }
-
-    @ViewBuilder private var reading: some View {
-        if let path = editor.path, let plan = editor.plan {
-            HStack(spacing: 14) {
-                if let cursor = editor.cursor {
-                    let here = path.sample(at: cursor)
-                    Text("\(metres(here.aboveGround)) above ground").foregroundStyle(here.isOutside ? .red : .primary)
-                    Text("\(metres(here.height - path.home)) above take-off")
-                    if case .survey(let survey) = plan.route { camera(here.isOnCross ? Survey.crossTilt : survey.tilt) }
-                } else {
-                    key("\(metres(plan.limits.ceiling)) above ground", dash: [])
-                    key("\(metres(plan.limits.ceiling)) above take-off", dash: [2, 3])
-                }
-            }
-            .monospacedDigit()
-            .foregroundStyle(.secondary)
-        }
-    }
-
-    private func camera(_ tilt: Double) -> some View {
-        Text(tilt == -90 ? "camera straight down" : "camera \(Int(-tilt))° down")
-    }
-
-    private func key(_ text: String, dash: [CGFloat]) -> some View {
-        HStack(spacing: 6) {
-            Path { $0.move(to: CGPoint(x: 0, y: 1)); $0.addLine(to: CGPoint(x: 18, y: 1)) }
-                .stroke(.secondary, style: StrokeStyle(lineWidth: 1, dash: dash))
-                .frame(width: 18, height: 2)
-            Text(text)
         }
     }
 
@@ -197,11 +132,10 @@ struct ProfileView: View {
         hill.addLine(to: CGPoint(x: scale.x(0), y: scale.size.height))
         hill.closeSubpath()
         context.fill(hill, with: .color(.primary.opacity(0.13)))
-        context.stroke(trace { _ in path.home + ceiling }, with: .color(.secondary), style: StrokeStyle(lineWidth: 1, dash: [2, 4]))
         context.stroke(trace { $0.ground + ceiling }, with: .color(.secondary), lineWidth: 1)
 
         var inside = Path(), cross = Path(), outside = Path()
-        for (a, b) in zip(path.samples, path.samples.dropFirst()) {
+        for (a, b) in zip(path.samples, path.samples.dropFirst()) where b.along <= path.length * editor.drawn {
             let from = CGPoint(x: scale.x(a.along), y: scale.y(a.height)), to = CGPoint(x: scale.x(b.along), y: scale.y(b.height))
             if a.isOutside || b.isOutside {
                 outside.move(to: from)
@@ -218,6 +152,8 @@ struct ProfileView: View {
         context.stroke(inside, with: .color(.accentColor), style: style)
         context.stroke(cross, with: .color(.orange), style: style)
         context.stroke(outside, with: .color(.red), style: style)
+
+        if editor.cursor == nil { name(path, ceiling, scale, in: &context) }
 
         if case .points = editor.plan?.route {
             for mark in path.marks where mark.kind == .added {
@@ -242,6 +178,18 @@ struct ProfileView: View {
             let here = path.sample(at: cursor)
             dot(at: CGPoint(x: scale.x(here.along), y: scale.y(here.height)), radius: 4.5, filled: true, here.isOnCross ? .orange : .accentColor, in: &context)
         }
+    }
+
+    /// Names the ceiling over a low part of the hill, and the hill where it is highest.
+    private func name(_ path: FlightPath, _ ceiling: Double, _ scale: Scale, in context: inout GraphicsContext) {
+        let middle = path.samples.filter { (path.length * 0.05...path.length * 0.95).contains($0.along) }
+        guard let low = middle.prefix(middle.count / 2).min(by: { $0.ground < $1.ground }), let high = middle.max(by: { $0.ground < $1.ground }) else { return }
+        let words = context.resolve(Text("\(metres(ceiling)) limit").font(.system(size: 11)).foregroundStyle(.secondary))
+        let half = words.measure(in: scale.size).width / 2 + 4, x = max(scale.x(low.along), half + 8)
+        let line = path.samples.filter { abs(scale.x($0.along) - x) < half }.map { scale.y($0.ground + ceiling) }.min() ?? 0
+        context.draw(words, at: CGPoint(x: x, y: max(line - 9, 6)))
+        context.draw(Text("Ground").font(.system(size: 11)).foregroundStyle(.secondary),
+                     at: CGPoint(x: min(max(scale.x(high.along), 30), scale.size.width - 30), y: min(scale.y(high.ground) + 12, scale.size.height - 8)))
     }
 
     private func dot(at centre: CGPoint, radius: Double, filled: Bool, _ colour: Color = .accentColor, in context: inout GraphicsContext) {

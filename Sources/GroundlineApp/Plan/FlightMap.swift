@@ -15,9 +15,11 @@ final class MapCamera {
     fileprivate(set) var centre = CLLocationCoordinate2D(latitude: -27, longitude: 133)
     /// Metres across the map.
     fileprivate(set) var width = Double.infinity
+    @ObservationIgnored fileprivate var visible = MKMapRect.world
     fileprivate(set) var target: Target?
 
     func go(to rect: MKMapRect) { target = Target(rect: rect) }
+    func shows(_ place: Coordinate) -> Bool { visible.contains(MKMapPoint(place)) }
 }
 
 /// The site from above. Corners, stops, subjects and the take-off point can all be dragged.
@@ -28,7 +30,8 @@ struct FlightMap: View {
     var body: some View {
         MapCanvas(editor: editor, camera: camera, ground: editor.ground, target: camera.target, scene: MapScene(
             plan: editor.plan, survey: editor.mission?.survey, paths: editor.paths, flight: editor.flight,
-            selection: editor.selection, cursor: editor.cursor))
+            selection: editor.selection, cursor: editor.cursor, drawn: editor.drawn, takeOff: editor.glidingTakeOff ?? editor.plan?.takeOff,
+            wayHome: editor.wayHome))
     }
 }
 
@@ -39,6 +42,11 @@ private struct MapScene {
     var flight = 0
     var selection: Int?
     var cursor: Double?
+    /// How much of the flight to draw, from 0 to 1.
+    var drawn = 1.0
+    var takeOff: Coordinate?
+    /// The straight line home, when it goes over the ceiling.
+    var wayHome: (start: Coordinate, aboveGround: Double)?
 
     var path: FlightPath? { paths.isEmpty ? nil : paths[min(flight, paths.count - 1)] }
 }
@@ -99,12 +107,17 @@ private final class MapCoordinator: NSObject, MKMapViewDelegate {
         handles.scene = scene
         if let plan = scene.plan, !hasShownPlan {
             hasShownPlan = true
-            destination = MKMapRect(around: ([plan.takeOff] + plan.places).map(CLLocationCoordinate2D.init))
-        } else if let target, target != shownTarget {
-            destination = target.rect
+            let site = MKMapRect(around: ([plan.takeOff] + plan.places).map(CLLocationCoordinate2D.init)), isNew = shownTarget != nil
+            // The settings and the profile come in with the plan and make the map smaller.
+            Task {
+                destination = site
+                goIfPossible(animated: isNew)
+            }
+        } else {
+            if let target, target != shownTarget { destination = target.rect }
+            goIfPossible(animated: true)
         }
         shownTarget = target
-        goIfPossible(animated: true)
         showContours(of: ground)
     }
 
@@ -146,6 +159,7 @@ private final class MapCoordinator: NSObject, MKMapViewDelegate {
         let rect = mapView.visibleMapRect, centre = mapView.centerCoordinate
         // The map can move while SwiftUI is updating, when nothing it watches may change.
         Task {
+            camera.visible = rect
             camera.centre = centre
             camera.width = rect.width / MKMapPointsPerMeterAtLatitude(centre.latitude)
         }
@@ -219,12 +233,13 @@ private final class HandlesView: NSView {
 
     private func places(_ projection: Projection) -> [(handle: PlanEditor.Handle, point: CGPoint)] {
         guard let plan = scene.plan else { return [] }
-        var places: [(PlanEditor.Handle, CGPoint)] = [(.takeOff, projection.point(MKMapPoint(plan.takeOff)))]
+        var places: [(PlanEditor.Handle, CGPoint)] = [(.takeOff, projection.point(MKMapPoint(scene.takeOff ?? plan.takeOff)))]
         switch plan.route {
         case .survey(let survey):
             let corners = survey.area.map { projection.point(MKMapPoint($0)) }
             for (index, corner) in corners.enumerated() {
                 places.append((.corner(index), corner))
+                if survey.purpose == .road, index == corners.count - 1 { break }
                 let next = corners[(index + 1) % corners.count]
                 // Too short a side has no room for a handle between its corners.
                 if hypot(next.x - corner.x, next.y - corner.y) > 70 {
@@ -334,8 +349,7 @@ private final class HandlesView: NSView {
         guard drag == nil else { return }
         let point = convert(event.locationInWindow, from: nil), isOverHandle = handle(at: point) != nil
         if isOverHandle { NSCursor.openHand.set() } else if editor.mode == .points { NSCursor.crosshair.set() } else { NSCursor.arrow.set() }
-        // Rings and rows have no profile to show the place in.
-        if !editor.isPlaying { editor.cursor = isOverHandle || editor.plan?.route.subject != nil ? nil : along(at: point) }
+        if !editor.isPlaying { editor.cursor = isOverHandle ? nil : along(at: point) }
     }
 
     override func mouseExited(with event: NSEvent) {
@@ -370,12 +384,15 @@ private final class HandlesView: NSView {
         context.setLineCap(.round)
         let pen = Pen(context: context), accent = NSColor.controlAccentColor
         switch plan.route {
-        case .survey, .points: drawFlight(plan, projection, pen)
+        case .survey, .points:
+            drawFlight(plan, projection, pen)
+            if scene.cursor == nil { drawWayHome(projection, pen) }
         case .orbit(let orbit): drawPasses(around: CGPath(ellipseIn: outline(of: orbit.centre, orbit.size, projection), transform: nil), projection, pen)
         case .tower(let tower): drawPasses(around: CGPath(ellipseIn: outline(of: tower.centre, tower.size, projection), transform: nil), projection, pen)
         case .facade(let facade): draw(facade, projection, pen)
         }
 
+        if plan.route.subject != nil, scene.cursor == nil { drawWayHome(projection, pen) }
         for (handle, point) in places(projection) {
             switch handle {
             case .takeOff:
@@ -447,13 +464,19 @@ private final class HandlesView: NSView {
         if case .survey(let survey) = plan.route {
             let outline = CGMutablePath()
             outline.addLines(between: survey.area.map { projection.point(MKMapPoint($0)) })
-            outline.closeSubpath()
-            pen.stroke(outline, Pen.casing, 4)
-            pen.stroke(outline, .white, 2)
+            if survey.purpose == .road {
+                pen.context.setLineCap(.butt)
+                pen.stroke(outline, .white.withAlphaComponent(0.45), self.outline(of: survey.area[0], survey.width / 2, projection).width)
+                pen.context.setLineCap(.round)
+            } else {
+                outline.closeSubpath()
+                pen.stroke(outline, Pen.casing, 4)
+                pen.stroke(outline, .white, 2)
+            }
         }
         guard let path = scene.path else { return }
         func colour(_ isOnCross: Bool) -> NSColor { isOnCross ? .systemOrange : accent }
-        if case .survey(let survey) = plan.route, let shape = scene.survey {
+        if case .survey(let survey) = plan.route, let shape = scene.survey, survey.purpose != .road || scene.cursor != nil, scene.drawn == 1 {
             for along in scene.cursor.map({ [$0] }) ?? path.examples {
                 guard let corners = path.footprint(at: along, survey, shape) else { continue }
                 let photo = CGMutablePath(), colour = colour(path.sample(at: along).isOnCross)
@@ -467,7 +490,12 @@ private final class HandlesView: NSView {
         }
         let whole = CGMutablePath(), outside = CGMutablePath()
         let points = path.samples.map { projection.point($0.place) }
-        whole.addLines(between: points)
+        whole.addLines(between: Array(points.prefix(Int(Double(points.count) * scene.drawn))))
+        if scene.drawn < 1 {
+            pen.stroke(whole, Pen.casing, 4)
+            pen.stroke(whole, accent, 2)
+            return
+        }
         for i in path.samples.indices.dropFirst() where path.samples[i].isOutside || path.samples[i - 1].isOutside {
             outside.addLines(between: [points[i - 1], points[i]])
         }
@@ -508,8 +536,25 @@ private final class HandlesView: NSView {
         pen.stroke(face, .white, 3)
     }
 
+    /// A dashed line from where Return to Home would get highest, and how high that is.
+    private func drawWayHome(_ projection: Projection, _ pen: Pen) {
+        guard let home = scene.takeOff, let way = scene.wayHome, scene.drawn == 1 else { return }
+        let from = projection.point(MKMapPoint(way.start)), to = projection.point(MKMapPoint(home)), line = CGMutablePath()
+        line.addLines(between: [from, to])
+        pen.stroke(line, .black.withAlphaComponent(0.5), 4)
+        pen.context.setLineDash(phase: 0, lengths: [6, 6])
+        pen.stroke(line, .systemRed, 2.5)
+        pen.context.setLineDash(phase: 0, lengths: [])
+        // Dark behind the label, because it can land on the flight's own lines.
+        let middle = CGPoint(x: from.x + (to.x - from.x) * 0.6 + 42, y: from.y + (to.y - from.y) * 0.6)
+        pen.context.addPath(CGPath(roundedRect: CGRect(x: middle.x - 32, y: middle.y - 10, width: 64, height: 20), cornerWidth: 6, cornerHeight: 6, transform: nil))
+        pen.context.setFillColor(NSColor.black.withAlphaComponent(0.7).cgColor)
+        pen.context.fillPath()
+        draw("\(metres(way.aboveGround)) up", at: middle, size: 12, .white, centred: true)
+    }
+
     /// Every flight at once, because rings or rows on different batteries belong together, with
-    /// the selected one heavier.
+    /// the shown battery's in colour and the selected one heavier.
     private func drawPasses(around subject: CGPath, _ projection: Projection, _ pen: Pen) {
         let accent = NSColor.controlAccentColor
         pen.context.addPath(subject)
@@ -517,11 +562,12 @@ private final class HandlesView: NSView {
         pen.context.fillPath()
         pen.stroke(subject, Pen.casing, 4)
         pen.stroke(subject, .white, 2)
-        for path in scene.paths {
-            let whole = CGMutablePath(), chosen = CGMutablePath(), outside = CGMutablePath()
+        let current = min(scene.flight, scene.paths.count - 1)
+        for (index, path) in scene.paths.enumerated().sorted(by: { ($0.offset == current ? 1 : 0) < ($1.offset == current ? 1 : 0) }) {
+            let isShown = index == current, whole = CGMutablePath(), chosen = CGMutablePath(), outside = CGMutablePath()
             let points = path.samples.map { projection.point($0.place) }
-            whole.addLines(between: points)
-            for i in path.samples.indices.dropFirst() {
+            whole.addLines(between: Array(points.prefix(Int(Double(points.count) * scene.drawn))))
+            for i in path.samples.indices.dropFirst() where scene.drawn == 1 {
                 let leg = [points[i - 1], points[i]]
                 if path.samples[i].isOutside || path.samples[i - 1].isOutside {
                     outside.addLines(between: leg)
@@ -530,10 +576,10 @@ private final class HandlesView: NSView {
                 }
             }
             pen.stroke(whole, Pen.casing, 3)
-            pen.stroke(whole, accent, 1.25)
+            pen.stroke(whole, isShown ? accent : .white.withAlphaComponent(0.7), 1.25)
             pen.stroke(chosen, accent, 3)
             pen.stroke(outside, .systemRed, 2.5)
-            for mark in path.marks where mark.kind == .photo {
+            for mark in path.marks where mark.kind == .photo && isShown && scene.drawn == 1 {
                 pen.dot(projection.point(mark.place), 1.5, .white, path.sample(at: mark.along).isOutside ? .systemRed : accent, width: 1)
             }
         }

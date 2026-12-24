@@ -1,4 +1,5 @@
 import FlightCore
+import MapKit
 import SwiftUI
 
 /// A subject from the side, on its hill, with the rings around it or the rows past it. Pulling
@@ -69,7 +70,10 @@ struct SideView: View {
                     guard let grip = scene.grip(at: value.startLocation, fit, size) else { return }
                     drag = Drag(grip: grip, fit: fit, scene: scene)
                     isFocused = true
-                    if case .pass(let index, let side) = grip { (editor.selection, self.side) = (index, side) }
+                    if case .pass(let index, let side) = grip {
+                        editor.selectPass(index)
+                        self.side = side
+                    }
                 }
                 guard let current = drag, value.translation != .zero else { return }
                 let out = current.fit.out(value.location.x, size), height = current.fit.height(value.location.y, size) - scene.base
@@ -105,12 +109,8 @@ struct SideView: View {
     /// The top of an orbit's subject or a wall only goes up and down. A tower is taken by its
     /// corner, so it gets wider too.
     private func setTop(_ height: Double, _ out: Double, lowest: Double?) {
-        editor.change(Orbit.self) { $0.height = min(max(height.rounded(), 2), 40) }
-        editor.change(Tower.self) { tower in
-            tower.height = min(max(height.rounded(), 3), 90)
-            tower.size = min(max((out * 2).rounded() / 2, 0.5), 20)
-        }
-        editor.change(Facade.self) { $0.height = min(max(height.rounded(), 3), 60) }
+        editor.setTop(height)
+        editor.change(Tower.self) { $0.size = min(max((out * 2).rounded() / 2, 0.5), 20) }
         // Never above the top, but back where it was if the top comes up again.
         if let lowest { editor.setLowest(lowest) }
     }
@@ -131,7 +131,7 @@ struct SideView: View {
         case .up where isOrbit: editor.setTilt(pass.tilt - 1, ofPass: index)
         case .down where isOrbit: editor.setTilt(pass.tilt + 1, ofPass: index)
         case .up, .down:
-            editor.selection = min(max(index + (direction == .up ? 1 : -1), 0), editor.passes.count - 1)
+            editor.selectPass(min(max(index + (direction == .up ? 1 : -1), 0), editor.passes.count - 1))
             return
         case .right where isOrbit: editor.setDistance(pass.distance + 1, ofRing: index)
         case .left where isOrbit: editor.setDistance(pass.distance - 1, ofRing: index)
@@ -148,6 +148,10 @@ private struct SideScene {
     let subject: any Subject
     let passes: [PassShape]
     let selection: Int?
+    /// The rings or rows on the battery being shown.
+    let shown: Set<Int>
+    /// Where the drone is under the pointer or in Play: metres out, and height in the same datum as `ground`.
+    let drone: (out: Double, height: Double)?
     let limits: Limits
     /// Heights a pass may fly at, above the ground under it.
     let heights: ClosedRange<Double>
@@ -177,6 +181,12 @@ private struct SideScene {
         passes = plan.passes
         selection = editor.selection
         limits = plan.limits
+        shown = Set(editor.path?.samples.compactMap(\.pass) ?? [])
+        drone = editor.cursor.flatMap { cursor in editor.path?.sample(at: cursor) }.flatMap { here in
+            guard let place = try? Coordinate(latitude: here.place.coordinate.latitude, longitude: here.place.coordinate.longitude) else { return nil }
+            if let facade = subject as? Facade { return (facade.position(of: place).out, here.height) }
+            return (LocalFrame(origin: Self.place(0, by: subject)).point(place).x, here.height)
+        }
         heights = plan.limits.passHeights(over: grid.source)
     }
 
@@ -193,7 +203,7 @@ private struct SideScene {
 
     /// Where a pass flies on one side, above the ground at the middle, after bending for a slope.
     func flown(_ pass: PassShape, _ side: Double) -> Double {
-        guard !isOrbit, pass.height <= heights.upperBound else { return pass.height }
+        guard pass.height <= heights.upperBound else { return pass.height }
         let rise = ground(side * pass.out) - base
         return min(max(pass.height, heights.lowerBound + rise), heights.upperBound + rise)
     }
@@ -355,6 +365,7 @@ private struct SideCanvas: View, Animatable {
         }
 
         drawPasses(size, paper, in: context)
+        if let drone = scene.drone { context.dot(at(drone.out, drone.height), 5.5, .accentColor, .white) }
 
         let top = at(scene.top.out, scene.top.height)
         context.dot(top, 4.5, paper, .primary)
@@ -375,7 +386,8 @@ private struct SideCanvas: View, Animatable {
         let isTight = !scene.isOrbit && (gaps.max() ?? .infinity) * fit.scale < 20
         for index in scene.order {
             let pass = scene.passes[index], isSelected = index == scene.selection
-            let ink = pass.height > scene.heights.upperBound ? Color.red : pass.kind.look != chosen ? .secondary : .accentColor
+            let isOther = pass.kind.look != chosen || !scene.shown.isEmpty && !scene.shown.contains(index)
+            let ink = pass.height > scene.heights.upperBound ? Color.red : isOther ? .secondary : .accentColor
             let ends = scene.sides(pass).map { scene.end(of: pass, $0, fit, size) }
             if ends.count > 1 {
                 context.stroke(Path { $0.addLines(ends) }, with: .color(ink.opacity(isSelected ? 1 : 0.55)), lineWidth: isSelected ? 2 : 1)

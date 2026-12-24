@@ -205,7 +205,7 @@ struct SendView: View {
 }
 
 /// How many of something, in words.
-private func count(_ number: Int, _ name: String) -> String { "\(number) \(name)\(number == 1 ? "" : "s")" }
+func count(_ number: Int, _ name: String, _ plural: String? = nil) -> String { "\(number.formatted()) \(number == 1 ? name : plural ?? name + "s")" }
 
 private struct FlightNumber: View {
     let number: Int
