@@ -5,10 +5,8 @@ public struct Mission: Sendable {
     public let flights: [Flight]
     public let elevation: ElevationSource
     public let camera: CameraSettings
-    /// Ground covered by one pixel, in metres. Nil for orbits, whose rings each have their own.
-    public let pixel: Double?
-    /// Compass bearing the survey lines ended up on.
-    public let bearing: Double?
+    /// Nil for routes other than surveys.
+    public let survey: SurveyShape?
 
     public var isReady: Bool { flights.allSatisfy { $0.check.blocking.isEmpty } }
 
@@ -42,6 +40,14 @@ public struct Flight: Sendable {
     public let check: FlightCheck
     /// Photos taken by the mission or by the camera's timer. Nil for video.
     public let photos: Int?
+    /// Where the timer takes a timed survey's photos.
+    public let timed: [TimedPhoto]
+}
+
+public struct TimedPhoto: Sendable {
+    public let place: Coordinate
+    /// The timer cannot be stopped between lines, so it also fires in the turns.
+    public let isInTurn: Bool
 }
 
 public struct Waypoint: Sendable {

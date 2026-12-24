@@ -46,6 +46,8 @@ final class PlanEditor {
     @ObservationIgnored private var lastSurvey: Survey?
     @ObservationIgnored private var lastPoints: PointRoute?
     @ObservationIgnored private var lastOrbit: Orbit?
+    /// The detail asked for when the limits last gave a survey a different one.
+    @ObservationIgnored private var missed: (wanted: Double, got: Double)?
     /// The plan `mission` was worked out from.
     private var planned: FlightPlan?
     @ObservationIgnored private var wanted: (FlightPlan, ElevationGrid)?
@@ -129,38 +131,78 @@ final class PlanEditor {
                 if survey.purpose != purpose { survey.sideOverlap = standard.sideOverlap }
                 survey.purpose = purpose
                 plan.route = .survey(survey)
+                Self.fitCamera(&plan)
                 selection = nil
             case .points:
                 let survey = lastSurvey
                 plan.route = .points(lastPoints ?? PointRoute(stops: (survey?.area ?? Self.area(around: plan)).map {
                     .init(place: $0, height: .aboveGround(survey?.height ?? 60))
                 }))
+                Self.fitCamera(&plan)
                 selection = plan.handleCount > 0 ? 0 : nil
             case .orbit:
-                var orbit = lastOrbit ?? Orbit(centre: Self.middle(of: plan), lens: 24)
-                orbit.lens = Self.lens(closestTo: orbit.lens, on: plan.aircraftID)
-                plan.route = .orbit(orbit)
+                plan.route = .orbit(lastOrbit ?? Orbit(centre: Self.middle(of: plan), lens: 24))
+                Self.fitCamera(&plan)
                 selection = 0
             }
         }
         commit()
     }
 
-    /// Keeps the photo size and the lens where the new drone has them.
-    func setAircraft(_ id: Aircraft.ID) {
-        change { plan in
-            plan.aircraftID = id
-            let sizes = Aircraft.all.first { $0.id == id }?.wide.photoModes.map(\.megapixels) ?? []
-            if !sizes.contains(plan.megapixels), let first = sizes.first { plan.megapixels = first }
-            if case .orbit(var orbit) = plan.route {
-                orbit.lens = Self.lens(closestTo: orbit.lens, on: id)
-                plan.route = .orbit(orbit)
-            }
+    /// The drone, with the lens a survey uses.
+    var camera: (aircraft: Aircraft, lens: Lens)? {
+        guard let plan, let aircraft = Aircraft.all.first(where: { $0.id == plan.aircraftID }) else { return nil }
+        if case .survey(let survey) = plan.route, let lens = aircraft.lenses.first(where: { $0.id == survey.lens }) { return (aircraft, lens) }
+        return (aircraft, aircraft.wide)
+    }
+
+    func setAircraft(_ id: Aircraft.ID) { changeCamera { $0.aircraftID = id } }
+
+    func setSurveyLens(_ lens: Lens.ID) {
+        changeCamera { plan in
+            guard case .survey(var survey) = plan.route else { return }
+            survey.lens = lens
+            plan.route = .survey(survey)
         }
     }
 
-    private static func lens(closestTo lens: Lens.ID, on id: Aircraft.ID) -> Lens.ID {
-        Aircraft.all.first { $0.id == id }?.lenses.map(\.id).min { abs($0 - lens) < abs($1 - lens) } ?? lens
+    /// Moves a survey to where one pixel still covers as much. The limits can rule that height
+    /// out, so the detail is remembered: going back to the first lens goes back to its height.
+    private func changeCamera(_ edit: (inout FlightPlan) -> Void) {
+        var detail: Double?
+        if case .survey(let survey) = plan?.route, let now = plan?.pixel(from: survey.height) {
+            detail = missed.flatMap { abs($0.got - now) < 1e-9 ? $0.wanted : nil } ?? now
+        }
+        change { plan in
+            edit(&plan)
+            Self.fitCamera(&plan)
+            guard let detail, case .survey(var survey) = plan.route, let height = Self.height(for: detail, in: plan, heights) else { return }
+            survey.height = height
+            plan.route = .survey(survey)
+            missed = plan.pixel(from: height).map { (detail, $0) }
+        }
+    }
+
+    /// Keeps the lens and the photo size where the drone has them, or picks the closest lens.
+    private static func fitCamera(_ plan: inout FlightPlan) {
+        guard let aircraft = Aircraft.all.first(where: { $0.id == plan.aircraftID }) else { return }
+        func closest(_ lens: Lens.ID) -> Lens { aircraft.lenses.min { abs($0.id - lens) < abs($1.id - lens) } ?? aircraft.wide }
+        var lens = aircraft.wide
+        switch plan.route {
+        case .survey(var survey):
+            lens = survey.lens.map(closest) ?? lens
+            survey.lens = lens == aircraft.wide ? nil : lens.id
+            plan.route = .survey(survey)
+        case .orbit(var orbit):
+            orbit.lens = closest(orbit.lens).id
+            plan.route = .orbit(orbit)
+        case .points: break
+        }
+        if !lens.photoModes.contains(where: { $0.megapixels == plan.megapixels }) { plan.megapixels = lens.photoModes[0].megapixels }
+    }
+
+    private static func height(for detail: Double, in plan: FlightPlan, _ heights: ClosedRange<Double>) -> Double? {
+        plan.pixel(from: 1).map { min(max((detail / $0 * 10).rounded() / 10, heights.lowerBound), heights.upperBound) }
     }
 
     /// Returns the handle to keep dragging: pulling on a side turns it into a corner.
@@ -269,6 +311,11 @@ final class PlanEditor {
 
     func setSurveyHeight(_ height: Double) { changeSurvey { $0.height = clamped(height) } }
 
+    func setSurveyDetail(_ detail: Double) {
+        guard let height = plan.flatMap({ Self.height(for: detail, in: $0, heights) }) else { return }
+        changeSurvey { $0.height = height }
+    }
+
     func changeSurvey(_ edit: (inout Survey) -> Void) {
         change { plan in
             guard case .survey(var survey) = plan.route else { return }
@@ -287,10 +334,12 @@ final class PlanEditor {
 
     // MARK: Orbits
 
-    /// Detail that can be asked for: from as close as the drone may get, out to 3 cm per pixel.
+    /// Detail that can be asked for: what the limits allow a survey, or from as close as an
+    /// orbit may get out to 3 cm per pixel.
     var details: ClosedRange<Double> {
-        guard case .orbit(let orbit) = plan?.route, let ring = rings.first else { return 0.004...0.03 }
-        return max(0.004, ring.pixel / ring.distance * orbit.nearest)...0.03
+        guard let plan, let pixel = plan.pixel(from: 1) else { return 0.004...0.03 }
+        if case .orbit(let orbit) = plan.route { return max(0.004, pixel * orbit.nearest)...0.03 }
+        return pixel * heights.lowerBound...pixel * heights.upperBound
     }
 
     var rings: [RingShape] { plan?.rings ?? [] }
@@ -474,6 +523,17 @@ extension FlightPlan {
         case .survey(let survey): survey.area.count
         case .points(let route): route.stops.count
         case .orbit(let orbit): orbit.rings.count
+        }
+    }
+}
+
+extension Route {
+    /// What the pilot sees the drone fly one of after another.
+    var passName: String {
+        switch self {
+        case .survey: "line"
+        case .orbit: "ring"
+        case .points: "leg"
         }
     }
 }

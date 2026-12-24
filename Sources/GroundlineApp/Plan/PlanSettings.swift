@@ -41,32 +41,39 @@ struct PlanSettings: View {
             editor.setAircraft(id)
             lastAircraftID = id
         }
-        if spacesPhotos(plan.route), let aircraft = Aircraft.all.first(where: { $0.id == plan.aircraftID }) {
-            menu("Photos", selection: plan.megapixels, from: aircraft.wide.photoModes.map { ($0.megapixels, "\($0.megapixels) MP") }) { size in
-                editor.change { $0.megapixels = size }
-            }
+    }
+
+    @ViewBuilder private func lens(_ selection: Lens.ID, change: @escaping (Lens.ID) -> Void) -> some View {
+        if let lenses = editor.camera?.aircraft.lenses, lenses.count > 1 {
+            choice("Lens", selection: selection, from: lenses.map { ($0.id, "\($0.id) mm") }, change: change)
         }
     }
 
     /// Photo size only matters when the planner decides how far apart photos are. An orbit's
     /// detail and spacing are set directly.
-    private func spacesPhotos(_ route: Route) -> Bool {
-        switch route {
-        case .survey: true
-        case .points(let route): route.overlap != nil
-        case .orbit: false
+    @ViewBuilder private var photoSize: some View {
+        if let modes = editor.camera?.lens.photoModes, modes.count > 1, let plan = editor.plan {
+            menu("Size", selection: plan.megapixels, from: modes.map { ($0.megapixels, "\($0.megapixels) MP") }) { size in
+                editor.change { $0.megapixels = size }
+            }
         }
     }
 
     @ViewBuilder private func settings(_ survey: Survey) -> some View {
-        slider("Above ground", metres(survey.height), survey.height, in: editor.heights) { editor.setSurveyHeight($0) }
+        lens(editor.camera?.lens.id ?? 0) { editor.setSurveyLens($0) }
+        choice("Take", selection: survey.isTimed, from: [(false, "Photos"), (true, "Timed")]) { isTimed in
+            editor.changeSurvey { $0.isTimed = isTimed }
+        }
+        photoSize
+        let detail = editor.plan?.pixel(from: survey.height) ?? 0
+        slider("Detail", perPixel(detail), detail, in: editor.details, step: 0.00001) { editor.setSurveyDetail($0) }
         slider("Front overlap", percent(survey.frontOverlap), survey.frontOverlap, in: 0.6...0.9, step: 0.05) { overlap in
             editor.changeSurvey { $0.frontOverlap = overlap }
         }
         slider("Side overlap", percent(survey.sideOverlap), survey.sideOverlap, in: 0.5...0.9, step: 0.05) { overlap in
             editor.changeSurvey { $0.sideOverlap = overlap }
         }
-        let bearing = (survey.bearing ?? editor.mission?.bearing ?? 0).truncatingRemainder(dividingBy: 180)
+        let bearing = (survey.bearing ?? editor.mission?.survey?.bearing ?? 0).truncatingRemainder(dividingBy: 180)
         slider("Line direction", "\(Int(bearing.rounded()))°", bearing, in: 0...179) { bearing in
             editor.changeSurvey { $0.bearing = bearing }
         }
@@ -89,15 +96,13 @@ struct PlanSettings: View {
         toggle("Follow Ground", route.followsGround) { isOn in editor.changePoints { $0.followsGround = isOn } }
         toggle("Photos Between Points", route.overlap != nil) { isOn in editor.changePoints { $0.overlap = isOn ? 0.8 : nil } }
         if let overlap = route.overlap {
+            photoSize
             slider("Overlap", percent(overlap), overlap, in: 0.6...0.9, step: 0.05) { overlap in editor.changePoints { $0.overlap = overlap } }
         }
     }
 
     @ViewBuilder private func settings(_ orbit: Orbit) -> some View {
-        let lenses = Aircraft.all.first { $0.id == editor.plan?.aircraftID }?.lenses ?? []
-        if lenses.count > 1 {
-            choice("Lens", selection: orbit.lens, from: lenses.map { ($0.id, "\($0.id) mm") }) { lens in editor.changeOrbit { $0.lens = lens } }
-        }
+        lens(orbit.lens) { lens in editor.changeOrbit { $0.lens = lens } }
         choice("Take", selection: orbit.capture, from: [(.photos, "Photos"), (.timed, "Timed"), (.video, "Video")]) { capture in
             editor.changeOrbit { $0.capture = capture }
         }
@@ -121,8 +126,8 @@ struct PlanSettings: View {
             slider("Camera tilt", degrees(ring.tilt), ring.tilt.rounded(), in: -85 ... -5) { editor.setTilt($0, ofRing: index) }
             VStack(spacing: 4) {
                 row("Distance", metres(ring.distance))
-                row(orbit.capture == .video ? "Frame covers" : "Photo covers", "\(Int(ring.coversAcross.rounded())) × \(metres(ring.coversAlong))")
-                row("Speed", "\(ring.speed.formatted(.number.precision(.fractionLength(1)))) m/s")
+                row(orbit.capture == .video ? "Frame covers" : "Photo covers", covers(ring.coversAcross, ring.coversAlong))
+                row("Speed", perSecond(ring.speed))
             }
         }
     }
@@ -143,14 +148,22 @@ struct PlanSettings: View {
         if let mission = editor.mission, let first = mission.flights.first?.check {
             let checks = mission.flights.map(\.check)
             let low = checks.map(\.lowestAboveGround).min() ?? 0, high = checks.map(\.highestAboveGround).max() ?? 0
-            VStack(spacing: 4) {
-                if let pixel = mission.pixel {
-                    row("Detail", perPixel(pixel))
+            if let shape = mission.survey, case .survey(let survey) = plan.route {
+                VStack(spacing: 4) {
+                    row("Above ground", metres(survey.height))
+                    row("Photo covers", covers(shape.coversAcross, shape.coversAlong))
+                    row("Speed", perSecond(shape.speed))
                 }
-                if mission.camera.capture != .video { row("Photos", "\(mission.flights.reduce(0) { $0 + ($1.photos ?? 0) })") }
+            }
+            VStack(spacing: 4) {
+                if mission.camera.capture != .video {
+                    let photos = mission.flights.reduce(0) { $0 + ($1.photos ?? 0) }
+                    let inTurns = mission.flights.reduce(0) { $0 + $1.timed.count(where: \.isInTurn) }
+                    row("Photos", photos.formatted() + (inTurns > 0 ? ", \(inTurns.formatted()) in turns" : ""))
+                }
                 if mission.flights.count > 1 {
                     let minutes = Int(checks.reduce(0) { $0 + $1.minutes }.rounded(.up))
-                    row("Flights", "\(mission.flights.count), " + (editor.mode == .orbit ? "\(minutes) min in all" : "one battery each"))
+                    row("Flights", "\(mission.flights.count), \(minutes < 100 ? "\(minutes) min" : "\(minutes / 60) h \(minutes % 60) min") in all")
                 } else {
                     row("Time", "\(Int(first.minutes.rounded(.up))) min")
                 }
@@ -195,6 +208,8 @@ struct PlanSettings: View {
 
     private func degrees(_ value: Double) -> String { "\(Int(value.rounded()))°".replacing("-", with: "−") }
     private func perPixel(_ value: Double) -> String { "\((value * 100).formatted(.number.precision(.fractionLength(1)))) cm per pixel" }
+    private func covers(_ across: Double, _ along: Double) -> String { "\(Int(across.rounded())) × \(metres(along))" }
+    private func perSecond(_ value: Double) -> String { "\(value.formatted(.number.precision(.fractionLength(1)))) m/s" }
     private func percent(_ value: Double) -> String { value.formatted(.percent.precision(.fractionLength(0))) }
 
     private func menu<Value: Hashable>(_ name: String, selection: Value, from options: [(Value, String)],

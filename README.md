@@ -30,6 +30,9 @@ swift run groundline send site.json 1 <mission>  # replace a mission with flight
   by hand, once for the whole route. `Mission.camera` works them out and the send sheet lists them. A mission can only take
   photos and start or stop a recording, so for timed photos the pilot starts the timer.
 - **A lens changes the distance, not the detail.** `Orbit.detail` is what one pixel covers; a longer lens moves the rings out.
+  A survey stores its height, so `PlanEditor` moves that when the lens or drone changes, as far as the limits allow.
+- **A timed survey only has waypoints at the ends of lines** and where the ground bends, so it needs far fewer flights. The timer
+  keeps its own pace, so the whole line flies at the speed its closest two photos need. It also fires in the turns.
 - **Rings go below the clearance setting**, down to 5 m above LiDAR ground or 15 m above radar ground, because they have to see
   under the eaves. `Mission.lowRings` warns, since the ground data has no trees or wires. The trips there and back, and Return
   Height, keep the clearance and also clear the subject: see `FlightPlan.tripLimits`.

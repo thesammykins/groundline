@@ -27,12 +27,14 @@ struct FlightMap: View {
 
     var body: some View {
         MapCanvas(editor: editor, camera: camera, ground: editor.ground, target: camera.target, scene: MapScene(
-            plan: editor.plan, paths: editor.paths, flight: editor.flight, selection: editor.selection, cursor: editor.cursor))
+            plan: editor.plan, survey: editor.mission?.survey, paths: editor.paths, flight: editor.flight,
+            selection: editor.selection, cursor: editor.cursor))
     }
 }
 
 private struct MapScene {
     var plan: FlightPlan?
+    var survey: SurveyShape?
     var paths: [FlightPath] = []
     var flight = 0
     var selection: Int?
@@ -403,6 +405,16 @@ private final class HandlesView: NSView {
             pen.stroke(outline, .white, 2)
         }
         guard let path = scene.path else { return }
+        if case .survey(let survey) = plan.route, let shape = scene.survey,
+           let corners = path.footprint(at: scene.cursor ?? path.middle, survey, shape) {
+            let photo = CGMutablePath()
+            photo.addLines(between: corners.map(projection.point))
+            photo.closeSubpath()
+            pen.context.addPath(photo)
+            pen.context.setFillColor(accent.withAlphaComponent(0.25).cgColor)
+            pen.context.fillPath()
+            pen.stroke(photo, accent, 1)
+        }
         let whole = CGMutablePath(), outside = CGMutablePath()
         let points = path.samples.map { projection.point($0.place) }
         whole.addLines(between: points)
@@ -412,6 +424,7 @@ private final class HandlesView: NSView {
         pen.stroke(whole, Pen.casing, 4)
         pen.stroke(whole, accent, 2)
         pen.stroke(outside, .systemRed, 2.5)
+        for place in path.timed { pen.dot(projection.point(place), 1.5, .white, accent, width: 1) }
         for mark in path.marks {
             switch mark.kind {
             case .photo: pen.dot(projection.point(mark.place), 1.5, .white, accent, width: 1)

@@ -22,6 +22,12 @@ public struct FlightCheck: Sendable {
     private(set) var lowestOnReturn = 0.0
 
     static let climbRate = 3.0
+    /// Coming to rest at a waypoint and setting off again, in seconds.
+    static let stop = 3.0
+
+    static func seconds(from a: Waypoint, to b: Waypoint, over length: Double) -> Double {
+        max(length / a.speed, abs(b.height - a.height) / climbRate)
+    }
     /// DJI Fly holds 200, but pilots report the RC 2 freezing on missions of 100 to 200.
     static let waypointLimit = 150
 
@@ -46,7 +52,7 @@ public struct FlightCheck: Sendable {
             let here = frame.point(waypoint.place)
             highestAboveTakeOff = max(highestAboveTakeOff, waypoint.height)
             furthestFromTakeOff = max(furthestFromTakeOff, here.length)
-            if waypoint.stops { seconds += 3 }
+            if waypoint.stops { seconds += Self.stop }
             guard index + 1 < waypoints.count else {
                 if let ground = elevation.ground(at: waypoint.place) {
                     record(waypoint.height + home - ground, index, limit: limits.clearance)
@@ -67,7 +73,7 @@ public struct FlightCheck: Sendable {
                 record(waypoint.height + (next.height - waypoint.height) * t + home - ground, index, limit: limit)
             }
             distance += hypot(length, next.height - waypoint.height)
-            seconds += max(length / waypoint.speed, abs(next.height - waypoint.height) / Self.climbRate)
+            seconds += Self.seconds(from: waypoint, to: next, over: length)
         }
         minutes = seconds / 60
 

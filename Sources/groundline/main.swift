@@ -26,8 +26,10 @@ do {
     case "plan" where arguments.count >= 2:
         let (plan, mission) = try await load(arguments[1])
         print("\(plan.name): \(mission.flights.count) flight\(mission.flights.count == 1 ? "" : "s"), ground from \(mission.elevation)")
-        if let bearing = mission.bearing { print("lines on \(Int(bearing.rounded()))°") }
-        if let pixel = mission.pixel { print(String(format: "%.1f cm per pixel", pixel * 100)) }
+        if let survey = mission.survey {
+            print(String(format: "lines on %.0f°, %.1f cm per pixel, a photo covers %.0f × %.0f m, %.1f m/s", survey.bearing, survey.pixel * 100,
+                         survey.coversAcross, survey.coversAlong, survey.speed))
+        }
         for (index, ring) in plan.rings.enumerated() {
             print(String(format: "ring %d: tilt %.0f°, %.0f m away, %.0f m out, %.0f m up, %.1f cm per pixel, %.1f m/s",
                          index + 1, ring.tilt, ring.distance, ring.radius, ring.height, ring.pixel * 100, ring.speed))
@@ -38,8 +40,9 @@ do {
             + (camera.shutter.map { ", 1/\($0) s or faster" } ?? ""))
         for (index, flight) in mission.flights.enumerated() {
             let c = flight.check
+            let turns = flight.timed.count { $0.isInTurn }
             print("""
-                flight \(index + 1): \(flight.waypoints.count) points, \(flight.photos.map { "\($0) photos" } ?? "video"), \(m(c.distance)), \(Int(c.minutes.rounded(.up))) min
+                flight \(index + 1): \(flight.waypoints.count) points, \(flight.photos.map { "\($0) photos" } ?? "video")\(turns > 0 ? " (\(turns) in turns)" : ""), \(m(c.distance)), \(Int(c.minutes.rounded(.up))) min
                   above ground \(m(c.lowestAboveGround)) to \(m(c.highestAboveGround)), above take-off up to \(m(c.highestAboveTakeOff))
                   set in DJI Fly: max altitude \(m(max(c.highestAboveTakeOff, c.returnHeight) + 10)), return height \(m(c.returnHeight)) (up to \(m(c.returnAboveGround)) above ground)
                 """)

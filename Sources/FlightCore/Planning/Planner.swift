@@ -12,14 +12,14 @@ public enum Planner {
         guard site.home != nil else { throw .terrain("There is no ground height at the take-off point") }
 
         var chunks: [[Station]]
-        var pixel: Double?, bearing: Double?
+        var survey: SurveyShape?, isTimedSurvey = false
         let rings = plan.rings
         switch plan.route {
-        case .survey(let survey):
-            let lines = try SurveyLines(survey, camera: camera, site: site)
+        case .survey(let wanted):
+            let lines = try SurveyLines(wanted, camera: camera, site: site)
             chunks = lines.chunks
-            pixel = camera.pixel(from: survey.height)
-            bearing = lines.bearing
+            survey = lines.shape
+            isTimedSurvey = wanted.isTimed
         case .orbit(let orbit):
             chunks = try orbit.stations(camera: camera, site: site)
         case .points(let route):
@@ -27,7 +27,8 @@ public enum Planner {
         }
 
         func fly(_ chunks: ArraySlice<[Station]>) -> Flight {
-            var stations = Array(chunks.joined())
+            var stations = isTimedSurvey ? chunks.flatMap { [$0[0], $0[$0.count - 1]] } : Array(chunks.joined())
+            if isTimedSurvey { for i in stations.indices { stations[i].stops = true } }
             var photos: Int? = stations.count { $0.action == .photo }
             if case .orbit(let orbit) = plan.route {
                 let last = stations.count - 1
@@ -45,10 +46,15 @@ public enum Planner {
             } else {
                 stations = site.followingGround(site.goingAndComing(stations))
             }
+            // On a timed survey the photos so far only mark where lines start and end.
+            let lineEnds = isTimedSurvey ? stations.indices.filter { stations[$0].action == .photo } : []
+            for i in lineEnds { stations[i].action = nil }
             let waypoints = site.waypoints(stations)
+            let timed = site.timed(waypoints, lineEnds: lineEnds, every: camera.mode.interval)
+            if isTimedSurvey { photos = timed.count }
             return Flight(waypoints: waypoints, check: FlightCheck(
                 waypoints, takeOff: plan.takeOff, elevation: elevation, limits: limits,
-                plannedMinutes: aircraft.plannedMinutes), photos: photos)
+                plannedMinutes: aircraft.plannedMinutes), photos: photos, timed: timed)
         }
         func fits(_ flight: Flight) -> Bool {
             flight.waypoints.count <= FlightCheck.waypointLimit && flight.check.minutes <= aircraft.plannedMinutes
@@ -75,7 +81,7 @@ public enum Planner {
             start = end
             guard flights.count <= 40 else { throw .invalid("This needs more than 40 flights. Fly higher or map a smaller area.") }
         }
-        return Mission(flights: flights, elevation: elevation.source, camera: Self.settings(plan, camera, chunks), pixel: pixel, bearing: bearing)
+        return Mission(flights: flights, elevation: elevation.source, camera: Self.settings(plan, camera, chunks), survey: survey)
     }
 
     private static func settings(_ plan: FlightPlan, _ camera: Camera, _ chunks: [[Station]]) -> CameraSettings {
@@ -86,7 +92,7 @@ public enum Planner {
         } else {
             shutters = chunks.joined().filter { $0.action == .photo && !$0.stops }
                 .map { Camera.shutter(at: $0.speed, pixel: camera.pixel(from: $0.aboveGround)) }
-            capture = .photos
+            capture = if case .survey(let survey) = plan.route, survey.isTimed { .timed } else { .photos }
         }
         return CameraSettings(lens: camera.lens, photo: camera.mode, capture: capture, shutter: shutters.max())
     }
@@ -305,5 +311,27 @@ struct Site {
                             speed: max(speed, Self.slowest), tilt: station.tilt, facing: station.facing,
                             action: station.action, stops: station.stops, ring: station.ring)
         }
+    }
+
+    /// Where the camera's timer fires from the start of the first line to the end of the last.
+    /// `lineEnds` are where each line starts and ends, in turn.
+    func timed(_ waypoints: [Waypoint], lineEnds: [Int], every interval: Double) -> [TimedPhoto] {
+        guard let first = lineEnds.first, let last = lineEnds.last else { return [] }
+        var photos: [TimedPhoto] = [], clock = 0.0, isInTurn = true
+        for index in first..<last {
+            if lineEnds.contains(index) { isInTurn.toggle() }
+            let a = waypoints[index], b = waypoints[index + 1], from = frame.point(a.place), to = frame.point(b.place)
+            let start = clock, flying = FlightCheck.seconds(from: a, to: b, over: from.distance(to: to))
+            clock += flying
+            while Double(photos.count) * interval <= clock {
+                let t = (Double(photos.count) * interval - start) / flying
+                photos.append(TimedPhoto(place: frame.coordinate(from + (to - from) * t), isInTurn: isInTurn))
+            }
+            if b.stops {
+                clock += FlightCheck.stop
+                while Double(photos.count) * interval <= clock { photos.append(TimedPhoto(place: b.place, isInTurn: true)) }
+            }
+        }
+        return photos
     }
 }

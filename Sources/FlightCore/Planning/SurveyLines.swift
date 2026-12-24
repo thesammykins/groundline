@@ -1,9 +1,23 @@
 import Foundation
 
+/// What a survey's lines came to.
+public struct SurveyShape: Sendable {
+    /// Compass bearing the lines ended up on.
+    public let bearing: Double
+    /// Ground covered by one pixel, in metres.
+    public let pixel: Double
+    /// Ground covered by a photo straight down, in metres.
+    public let coversAcross: Double
+    public let coversAlong: Double
+    /// On the fastest line. Steep ground slows the others.
+    public let speed: Double
+}
+
 /// Parallel lines with photos over an area.
 struct SurveyLines {
+    /// Each line's photos. A timed survey flies all of a line at the speed its closest two need.
     let chunks: [[Station]]
-    let bearing: Double
+    let shape: SurveyShape
 
     init(_ survey: Survey, camera: Camera, site: Site) throws(PlanError) {
         let area = survey.area.map(site.frame.point)
@@ -14,20 +28,19 @@ struct SurveyLines {
         guard site.heights.contains(survey.height) else {
             throw .invalid("Fly between \(Int(site.heights.lowerBound)) and \(Int(site.heights.upperBound)) m above this ground")
         }
-        let bearing = survey.bearing ?? Self.quickestBearing(over: area, survey, camera: camera, site: site)
-        self.bearing = bearing
-        switch survey.purpose {
-        case .map:
-            chunks = Self.lines(over: area, survey, bearing: bearing, tilt: -90, camera: camera, site: site)
-        case .model:
-            chunks = Self.lines(over: area, survey, bearing: bearing, tilt: -65, camera: camera, site: site)
-                + Self.lines(over: area, survey, bearing: bearing + 90, tilt: -65, camera: camera, site: site)
+        guard 2 * camera.along * survey.height * (1 - survey.frontOverlap) / camera.mode.interval >= Site.slowest else {
+            throw .invalid("The camera cannot take photos that close together. Fly higher or use less front overlap.")
         }
+        let bearing = survey.bearing ?? Self.quickestBearing(over: area, survey, camera: camera, site: site)
+        var chunks = Self.lines(over: area, survey, bearing: bearing, camera: camera, site: site)
+        if survey.purpose == .model { chunks += Self.lines(over: area, survey, bearing: bearing + 90, camera: camera, site: site) }
         guard !chunks.isEmpty else { throw .invalid("The area is too small to map from this height") }
+        self.chunks = chunks
+        shape = SurveyShape(bearing: bearing, pixel: camera.pixel(from: survey.height), coversAcross: 2 * camera.across * survey.height,
+                            coversAlong: 2 * camera.along * survey.height, speed: chunks.joined().map(\.speed).max()!)
     }
 
-    private static func lines(over area: [Point], _ survey: Survey, bearing: Double, tilt: Double, camera: Camera,
-                              site: Site) -> [[Station]] {
+    private static func lines(over area: [Point], _ survey: Survey, bearing: Double, camera: Camera, site: Site) -> [[Station]] {
         // Turn the area so the lines run along +y, and step across it in x.
         let turned = area.map { $0.rotated(clockwise: -bearing) }
         // One line runs outside each side, so the edges are seen from both directions.
@@ -40,9 +53,13 @@ struct SurveyLines {
             let spans = Self.spans(of: turned, near: x, within: flat)
             for span in spans {
                 let forward = lines.count.isMultiple(of: 2)
-                var line = photos(on: span, x: x, forward: forward, survey, bearing: bearing, tilt: tilt, camera: camera, site: site)
+                var line = photos(on: span, x: x, forward: forward, survey, bearing: bearing, camera: camera, site: site)
                 line[0].stops = true
                 line[line.count - 1].stops = true
+                if survey.isTimed {
+                    let slowest = line.map(\.speed).min()!
+                    for i in line.indices { line[i].speed = slowest }
+                }
                 lines.append(line)
             }
             guard x < right else { return lines }
@@ -64,18 +81,18 @@ struct SurveyLines {
 
     /// Photos start and end outside the area so its edges are seen from as many places as its middle.
     private static func photos(on span: ClosedRange<Double>, x: Double, forward: Bool, _ survey: Survey, bearing: Double,
-                               tilt: Double, camera: Camera, site: Site) -> [Station] {
+                               camera: Camera, site: Site) -> [Station] {
         let direction = Point(0, forward ? 1 : -1).rotated(clockwise: bearing)
         let flat = 2 * camera.along * survey.height * (1 - survey.frontOverlap)
         // A tilted camera looks ahead, so it has to start further back.
-        let lead = flat + survey.height * tan((90 + tilt) * .pi / 180)
+        let lead = flat + survey.height * tan((90 + survey.tilt) * .pi / 180)
         var y = forward ? span.lowerBound - lead : span.upperBound + lead
         let end = forward ? span.upperBound + flat : span.lowerBound - flat
         var line: [Station] = []
         while true {
             let p = Point(x, y).rotated(clockwise: bearing)
             let gap = site.spacing(at: p, towards: direction, height: survey.height, reach: camera.along, overlap: survey.frontOverlap)
-            line.append(Station(point: p, aboveGround: survey.height, tilt: tilt, facing: .path, action: .photo, stops: false,
+            line.append(Station(point: p, aboveGround: survey.height, tilt: survey.tilt, facing: .path, action: .photo, stops: false,
                                 speed: min(Site.transitSpeed, gap / camera.mode.interval)))
             if forward ? y >= end : y <= end { return line }
             y += forward ? gap : -gap

@@ -91,7 +91,9 @@ struct SendView: View {
             fact("White balance", "Any fixed setting, not Auto")
             switch camera.capture {
             case .photos: fact("Start", "The mission takes every photo.")
-            case .timed: fact("Start", "Press the shutter after you tap GO, and again when the last ring ends.")
+            case .timed:
+                fact("Start", "Press the shutter after you tap GO, and again when the last \(model.plan.route.passName) ends."
+                    + (model.mission.flights.count > 1 ? " Do this on every flight." : ""))
             case .video: fact("Start", "The mission starts and stops the recording.")
             }
             fact("Return height", metres(model.mission.returnHeight))

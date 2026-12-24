@@ -23,17 +23,26 @@ public struct FlightPlan: Sendable, Codable, Equatable {
         guard let aircraft = Aircraft.all.first(where: { $0.id == aircraftID }) else {
             throw .invalid("\(aircraftID) is not a drone Groundline knows")
         }
+        let id = switch route {
+        case .orbit(let orbit): orbit.lens
+        case .survey(let survey): survey.lens ?? aircraft.wide.id
+        case .points: aircraft.wide.id
+        }
+        guard let lens = aircraft.lenses.first(where: { $0.id == id }) else {
+            throw .invalid("\(aircraft.name) has no \(id) mm lens")
+        }
         if case .orbit(let orbit) = route {
-            guard let lens = aircraft.lenses.first(where: { $0.id == orbit.lens }) else {
-                throw .invalid("\(aircraft.name) has no \(orbit.lens) mm lens")
-            }
             return (aircraft, orbit.capture == .video ? Camera(filming: lens) : Camera(lens, lens.photoModes[0]))
         }
-        guard let mode = aircraft.wide.photoModes.first(where: { $0.megapixels == megapixels }) else {
-            throw .invalid("\(aircraft.name) does not take \(megapixels) MP photos")
+        guard let mode = lens.photoModes.first(where: { $0.megapixels == megapixels }) else {
+            throw .invalid("The \(id) mm lens on \(aircraft.name) does not take \(megapixels) MP photos")
         }
-        return (aircraft, Camera(aircraft.wide, mode))
+        return (aircraft, Camera(lens, mode))
     }
+
+    /// What one pixel covers on a surface facing the camera, in metres. Nil when the drone
+    /// does not have the plan's lens or photo size.
+    public func pixel(from distance: Double) -> Double? { (try? camera())?.1.pixel(from: distance) }
 
     /// Places that need ground heights around them.
     public var places: [Coordinate] {
@@ -122,15 +131,36 @@ public struct Survey: Sendable, Codable, Equatable {
     public var sideOverlap: Double
     /// Compass bearing of the lines. Nil picks the quickest over this ground.
     public var bearing: Double?
+    /// Nil is the drone's widest.
+    public var lens: Lens.ID?
+    /// The pilot starts the camera's own timer, so a line only needs waypoints at its ends and
+    /// where the ground bends. Otherwise every photo has a waypoint of its own.
+    public var isTimed: Bool
+
+    /// Camera tilt: -90 is straight down.
+    public var tilt: Double { purpose == .map ? -90 : -65 }
 
     public init(purpose: Purpose, area: [Coordinate], height: Double, frontOverlap: Double = 0.8,
-                sideOverlap: Double? = nil, bearing: Double? = nil) {
+                sideOverlap: Double? = nil, bearing: Double? = nil, lens: Lens.ID? = nil, isTimed: Bool = true) {
         self.purpose = purpose
         self.area = area
         self.height = height
         self.frontOverlap = frontOverlap
         self.sideOverlap = sideOverlap ?? (purpose == .map ? 0.7 : 0.75)
         self.bearing = bearing
+        self.lens = lens
+        self.isTimed = isTimed
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        try self.init(
+            purpose: values.decode(Purpose.self, forKey: .purpose), area: values.decode([Coordinate].self, forKey: .area),
+            height: values.decode(Double.self, forKey: .height), frontOverlap: values.decode(Double.self, forKey: .frontOverlap),
+            sideOverlap: values.decode(Double.self, forKey: .sideOverlap), bearing: values.decodeIfPresent(Double.self, forKey: .bearing),
+            lens: values.decodeIfPresent(Lens.ID.self, forKey: .lens),
+            // Plans saved before there was a choice have a waypoint for every photo.
+            isTimed: values.decodeIfPresent(Bool.self, forKey: .isTimed) ?? false)
     }
 }
 

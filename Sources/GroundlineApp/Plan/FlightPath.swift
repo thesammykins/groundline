@@ -36,8 +36,12 @@ struct FlightPath: Sendable {
 
     let samples: [Sample]
     let marks: [Mark]
+    /// Where the camera's timer takes photos.
+    let timed: [MKMapPoint]
     /// Ground height at take-off.
     let home: Double
+    /// Half way along a line in the middle of a survey, in metres flown.
+    let middle: Double
 
     var length: Double { samples.last?.along ?? 0 }
 
@@ -48,7 +52,7 @@ struct FlightPath: Sendable {
         var stops: [Coordinate] = []
         if case .points(let route) = plan.route { stops = route.stops.map(\.place) }
 
-        var samples: [Sample] = [], marks: [Mark] = []
+        var samples: [Sample] = [], marks: [Mark] = [], lineEnds: [Double] = []
         var along = 0.0, nextStop = 0
         for (index, waypoint) in flight.waypoints.enumerated() {
             let here = frame.point(waypoint.place)
@@ -63,6 +67,7 @@ struct FlightPath: Sendable {
                     nextStop = match + 1
                 }
                 marks.append(Mark(along: along, ground: below, height: waypoint.height + home, place: MKMapPoint(waypoint.place), kind: kind))
+                if waypoint.stops { lineEnds.append(along) }
             }
             guard index + 1 < flight.waypoints.count else { break }
             let next = flight.waypoints[index + 1], there = frame.point(next.place)
@@ -84,6 +89,25 @@ struct FlightPath: Sendable {
         self.samples = samples
         self.marks = marks
         self.home = home
+        timed = flight.timed.map { MKMapPoint($0.place) }
+        let line = lineEnds.count / 4 * 2
+        middle = line + 1 < lineEnds.count ? (lineEnds[line] + lineEnds[line + 1]) / 2 : along / 2
+    }
+
+    /// Corners of the ground a survey's photo covers from somewhere along the flight, taking the
+    /// ground there as level.
+    func footprint(at along: Double, _ survey: Survey, _ shape: SurveyShape) -> [MKMapPoint]? {
+        guard let index = samples.indices.dropFirst().first(where: { samples[$0].along >= along }) else { return nil }
+        let here = samples[index], last = samples[index - 1].place
+        let ahead = (x: here.place.x - last.x, y: here.place.y - last.y), length = hypot(ahead.x, ahead.y)
+        guard length > 0 else { return nil }
+        let scale = MKMapPointsPerMeterAtLatitude(here.place.coordinate.latitude) / length, down = -survey.tilt * .pi / 180
+        let across = shape.coversAcross / 2 / survey.height, up = shape.coversAlong / 2 / survey.height
+        return [(-1.0, -1.0), (1, -1), (1, 1), (-1, 1)].map { x, y in
+            let reach = here.aboveGround / (sin(down) - y * up * cos(down)) * scale
+            let forward = (cos(down) + y * up * sin(down)) * reach, side = x * across * reach
+            return MKMapPoint(x: here.place.x + forward * ahead.x - side * ahead.y, y: here.place.y + forward * ahead.y + side * ahead.x)
+        }
     }
 
     func sample(at along: Double) -> Sample {

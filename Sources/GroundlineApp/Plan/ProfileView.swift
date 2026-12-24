@@ -38,15 +38,7 @@ struct ProfileView: View {
             HStack(spacing: 12) {
                 Button(editor.isPlaying ? "Stop" : "Play") { editor.isPlaying ? editor.stop() : editor.play() }
                     .disabled(editor.path == nil)
-                if editor.paths.count > 1 {
-                    Picker("Flight", selection: $editor.flight) {
-                        ForEach(editor.paths.indices, id: \.self) { Text("\($0 + 1)").tag($0) }
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .fixedSize()
-                    .onChange(of: editor.flight) { editor.stop() }
-                }
+                if editor.paths.count > 1 { flights.onChange(of: editor.flight) { editor.stop() } }
                 Spacer()
                 reading
             }
@@ -55,6 +47,26 @@ struct ProfileView: View {
             .padding(.horizontal, 12)
         }
         .padding(.bottom, 10)
+    }
+
+    /// A button for each flight, or arrows once there are too many to fit.
+    @ViewBuilder private var flights: some View {
+        if editor.paths.count < 9 {
+            Picker("Flight", selection: $editor.flight) {
+                ForEach(editor.paths.indices, id: \.self) { Text("\($0 + 1)").tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .fixedSize()
+        } else {
+            HStack(spacing: 4) {
+                Button("Previous Flight", systemImage: "chevron.left") { editor.flight -= 1 }.disabled(editor.flight == 0)
+                Text("\(editor.flight + 1) of \(editor.paths.count)").monospacedDigit().frame(minWidth: 56)
+                Button("Next Flight", systemImage: "chevron.right") { editor.flight += 1 }.disabled(editor.flight == editor.paths.count - 1)
+            }
+            .labelStyle(.iconOnly)
+            .buttonStyle(.borderless)
+        }
     }
 
     @ViewBuilder private var reading: some View {
