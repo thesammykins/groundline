@@ -97,6 +97,11 @@ extension Zone {
     static let times = URL(string: "https://www.airservicesaustralia.com/naips/Fua")!
 }
 
+extension [Zone] {
+    /// The edges of these airports' own grounds. A Mini can't cross them at any height, and the airspace map doesn't have them.
+    var boundaries: String { count == 1 ? "\(self[0].name)’s boundary" : "the boundaries of \(map(\.name).formatted(.list(type: .and)))" }
+}
+
 extension ZoneMap {
     /// Airservices Australia changes the official airspace about twice a year.
     var isOld: Bool { months > 6 }

@@ -107,9 +107,10 @@ are kept clear of the 45 m and 90 m limits too.
 
 - **This is not the official airspace data**, which Airservices Australia sells. OpenAIP does not allow commercial use, so selling
   Groundline would need another source. The app shows the age of the map once it is over 6 months old.
-- **No warning does not mean no rule.** Airports without a tower, danger areas and temporary bans are not in the zones. Neither
-  are airport boundaries, which a Mini may not cross at any height. The send sheet asks the pilot to look the spot up in ok2fly
-  on the day.
+- **No warning does not mean no rule.** Airports without a tower, danger areas and temporary bans are not in the zones. The send
+  sheet asks the pilot to look the spot up in ok2fly on the day.
+- **Airport boundaries are not in the data either**, and a Mini may not cross one at any height. The panel and the send sheet tell
+  its pilot to stay outside, but nothing stops a flight that doesn't.
 - The app knows no tower's hours, so it closes an airport's zones day and night.
 - Neither source knows every tower. An airport counts as controlled when OurAirports lists a tower frequency, or when it has the
   longest runway in a control zone that reaches the ground.

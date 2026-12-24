@@ -141,7 +141,9 @@ struct SendView: View {
                 default: fact("Take with you", "Your \(zone.kind == .park ? "permit" : "approval") for \(zone.name)\(zone.kind == .approach ? "’s flight path" : "")")
                 }
             }
-            if zones.contains(where: { $0.kind == .airport && !model.plan.approvals.contains($0.id) }) {
+            let airports = zones.filter { $0.lowLimit(for: model.plan) != nil }
+            if !airports.isEmpty {
+                fact("Airport grounds", "Stay outside \(airports.boundaries).")
                 fact("Weight", "250 g or less, so not the Plus battery")
             }
         }

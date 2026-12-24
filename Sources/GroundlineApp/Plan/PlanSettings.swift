@@ -280,8 +280,8 @@ struct PlanSettings: View {
 
     /// What to know about zones the flight goes through that don't stop it.
     @ViewBuilder private func zoneNotes(_ plan: FlightPlan) -> some View {
-        let closed = editor.mission?.closedZone?.zone.id
-        ForEach(editor.zones.filter { editor.mission?.zones.contains($0.id) == true && $0.id != closed }) { zone in
+        let closed = editor.mission?.closedZone?.zone.id, entered = editor.zones.filter { editor.mission?.zones.contains($0.id) == true }
+        ForEach(entered.filter { $0.id != closed }) { zone in
             if plan.approvals.contains(zone.id) {
                 HStack(alignment: .firstTextBaseline) {
                     Text(zone.approval).fixedSize(horizontal: false, vertical: true)
@@ -291,9 +291,13 @@ struct PlanSettings: View {
             } else if zone.kind == .helipad, let away = zone.distance(from: plan) {
                 Text("The \(zone.name) helipad is \((away / 1000).formatted(.number.precision(.fractionLength(1)))) km away. If a helicopter comes, land.")
                     .fixedSize(horizontal: false, vertical: true)
-            } else if zone.kind == .airport, closed == nil {
-                Text("Only at 250 g or less, so not with the Plus battery.").fixedSize(horizontal: false, vertical: true)
             }
+        }
+        // Two airports can be close enough for a flight to be near both.
+        let airports = entered.filter { $0.lowLimit(for: plan) != nil }
+        if closed == nil, !airports.isEmpty {
+            Text("Stay outside \(airports.boundaries), which this map doesn’t show. Only fly at 250 g or less, so not with the Plus battery.")
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
