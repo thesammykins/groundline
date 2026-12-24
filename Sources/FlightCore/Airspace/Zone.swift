@@ -35,7 +35,7 @@ public struct Zone: Sendable, Codable, Equatable, Identifiable {
     public var isAlwaysInUse = false
 
     /// How high above the ground this plan may fly in the zone. Nil when nothing stops it.
-    func limit(for plan: FlightPlan) -> Double? {
+    public func limit(for plan: FlightPlan) -> Double? {
         guard kind != .helipad, !plan.approvals.contains(id) else { return nil }
         let isLight = Aircraft.all.first { $0.id == plan.aircraftID }?.isLight == true
         // CASA lets the lightest drones fly low near an airport, clear of where planes come in.

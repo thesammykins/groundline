@@ -55,9 +55,9 @@ struct ZoneArt {
     }
 
     /// What is written in it.
-    var label: [String] {
+    func label(for plan: FlightPlan) -> [String] {
         switch zone.kind {
-        case .airport: [zone.name, "No-fly zone"]
+        case .airport: [zone.name, zone.lowLimit(for: plan).map { "Under \(metres($0))" } ?? "No-fly zone"]
         case .approach: [zone.name, zone.openBelow > 0 ? "Flight path, under \(metres(zone.openBelow))" : "Flight path"]
         case .restricted: [zone.name, "Restricted area \(zone.id)"]
         case .park: [zone.name]
@@ -67,6 +67,12 @@ struct ZoneArt {
 }
 
 extension Zone {
+    /// What this plan's drone may fly under near an airport. Nil when it can't fly there at all, or needs no limit.
+    func lowLimit(for plan: FlightPlan) -> Double? {
+        guard kind == .airport, let limit = limit(for: plan), limit > 0 else { return nil }
+        return limit
+    }
+
     /// What the pilot says to go in anyway.
     var approvalTitle: String {
         switch kind {

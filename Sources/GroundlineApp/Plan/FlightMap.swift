@@ -197,7 +197,8 @@ private final class HandlesView: NSView {
             needsDisplay = true
             if scene.zones != oldValue.zones { zones = scene.zones.compactMap(ZoneArt.init) }
             // A new route can run over a name, but names that jump about in a drag are worse.
-            if drag == nil, scene.zones != oldValue.zones || scene.paths.count != oldValue.paths.count || scene.path?.length != oldValue.path?.length { areLabelsPlaced = false }
+            if drag == nil, scene.zones != oldValue.zones || scene.paths.count != oldValue.paths.count || scene.path?.length != oldValue.path?.length
+                || scene.plan?.aircraftID != oldValue.plan?.aircraftID || scene.plan?.approvals != oldValue.plan?.approvals { areLabelsPlaced = false }
         }
     }
     private var zones: [ZoneArt] = []
@@ -451,7 +452,8 @@ private final class HandlesView: NSView {
         }
     }
 
-    /// Hatched in red where the drone can't go. White is only to know about: a helipad, or a zone the pilot has approval for.
+    /// Hatched in red where the drone can't go. White is only to know about: a helipad, a zone the pilot has approval for,
+    /// or one near an airport that a Mini may fly low in.
     private func drawZones(_ plan: FlightPlan, _ projection: Projection, _ pen: Pen) {
         let context = pen.context
         let shown = zones.compactMap { art -> (art: ZoneArt, outline: CGPath)? in
@@ -459,7 +461,8 @@ private final class HandlesView: NSView {
             return (art, outline)
         }
         for (art, outline) in shown {
-            let isHelipad = art.zone.kind == .helipad, isOpen = isHelipad || plan.approvals.contains(art.zone.id), ink = isOpen ? NSColor.white : .systemRed
+            let isHelipad = art.zone.kind == .helipad, isOpen = art.zone.limit(for: plan) == nil || art.zone.lowLimit(for: plan) != nil
+            let ink = isOpen ? NSColor.white : .systemRed
             if !isHelipad {
                 context.saveGState()
                 context.addPath(outline)
@@ -483,7 +486,7 @@ private final class HandlesView: NSView {
         if !areLabelsPlaced { placeLabels(shown, plan, projection) }
         for (art, _) in shown {
             guard let place = labels[art.zone.id].map(projection.point) else { continue }
-            for (index, text) in art.label.enumerated() {
+            for (index, text) in art.label(for: plan).enumerated() {
                 draw(text, at: CGPoint(x: place.x, y: place.y + 8 + Double(index) * 15), size: 12, .white, centred: false)
             }
         }
@@ -497,8 +500,10 @@ private final class HandlesView: NSView {
         var busy = scene.paths.flatMap(\.samples).enumerated().filter { $0.offset % some == 0 }.map { projection.point($0.element.place) }
         busy += places(projection).map(\.point) + [CGPoint(x: takeOff.x + 55, y: takeOff.y)]
         for (art, outline) in shown {
-            let width = art.label.map { NSAttributedString(string: $0, attributes: [.font: NSFont.systemFont(ofSize: 12)]).size().width }.max() ?? 0
-            let height = 15.0 * Double(art.label.count)
+            let label = art.label(for: plan), height = 15.0 * Double(label.count)
+            let width = label.map { NSAttributedString(string: $0, attributes: [.font: NSFont.systemFont(ofSize: 12)]).size().width }.max() ?? 0
+            // "Under 45 m" would be wrong anywhere that is also in a zone the drone can't enter.
+            let closed = art.zone.lowLimit(for: plan) == nil ? [] : shown.filter { $0.art.zone.limit(for: plan) == 0 }.map(\.outline)
             var best = (room: 6.0, spot: CGPoint?.none)
             for x in stride(from: 10.0, to: bounds.width - width - 10, by: 16) {
                 for y in stride(from: 40.0, to: bounds.height - height - 30, by: 12) {
@@ -508,7 +513,11 @@ private final class HandlesView: NSView {
                     }
                     guard room > best.room else { continue }
                     let corners = [CGPoint(x: x - 4, y: y), CGPoint(x: x + width + 4, y: y), CGPoint(x: x - 4, y: y + height), CGPoint(x: x + width + 4, y: y + height)]
-                    if corners.allSatisfy({ outline.contains($0) }) { best = (room, CGPoint(x: x, y: y)) }
+                    guard corners.allSatisfy({ outline.contains($0) }) else { continue }
+                    let isInClosed = closed.contains { zone in
+                        stride(from: x - 4, through: x + width + 4, by: 8).contains { x in [y, y + height / 2, y + height].contains { zone.contains(CGPoint(x: x, y: $0)) } }
+                    }
+                    if !isInClosed { best = (room, CGPoint(x: x, y: y)) }
                 }
             }
             guard let spot = best.spot else { continue }
