@@ -202,7 +202,7 @@ public enum ControllerError: Error, Equatable, LocalizedError {
         switch self {
         case .notConnected: "No DJI controller is plugged in."
         case .busy: "Another app is using the controller. Quit Image Capture, Photos or Android File Transfer."
-        case .notSharingFiles: "The controller is plugged in but not sharing files. On its screen, set USB to File Transfer."
+        case .notSharingFiles: "The controller isn’t sharing files yet. If it has finished starting, set USB to File Transfer on its screen."
         case .unplugged: "The controller was unplugged."
         case .noMissions: "DJI Fly has no saved missions on this controller. Save one with two points, then try again."
         case .slotGone: "That mission is no longer on the controller."
