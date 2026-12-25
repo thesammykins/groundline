@@ -355,8 +355,8 @@ struct PlanSettings: View {
             }
             return (issue.summary + on(blocked), true)
         }
-        guard mission.returnAboveGround > plan.limits.ceiling else { return nil }
-        return ("Flying straight home would take the drone \(metres(mission.returnAboveGround)) above the ground. The limit is \(metres(plan.limits.ceiling)).", false)
+        guard let way = mission.wayHome, way.isOver else { return nil }
+        return ("Flying straight home would take the drone \(way.height) above the ground. \(way.rule)", false)
     }
 
     // MARK: Pieces

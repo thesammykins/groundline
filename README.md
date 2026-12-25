@@ -30,11 +30,12 @@ swift run groundline send site.json 1 <mission>  # replace a mission with flight
   out from the ground at that waypoint and the ground at take-off, so the drone must take off from the planned spot.
 - **Every flight starts and ends above take-off.** DJI Fly climbs straight up to the first waypoint's height. If that
   waypoint is up a hill, the climb alone can break the ceiling.
-- **Return to Home flies a straight line**, not the route. `FlightCheck.returnAboveGround` says how high that gets.
-- **`Planner.fixes` only offers what it has planned again.** It moves take-off to lower ground, flies less of a tower that is too
+- **Return to Home flies a straight line**, not the route. `Mission.wayHome` is the line that goes furthest over the ceiling, or over
+  the 45 m or 90 m of a zone it crosses. That warns, and doesn't stop the flight.
+- **`Planner.fixes` only offers what it has planned again.** It moves take-off, flies less of a tower that is too
   tall, flies lower in a zone with a height limit, with less clearance if it has to, or cuts an area back to 25 m outside a zone.
-  On a steep hill no take-off point may keep Return to Home under the ceiling. Then it offers the best one if that is at least
-  15% lower, and the warning stays.
+  On a hill no take-off point may keep Return to Home under the limits. Then it offers the best one if that is at least 15% lower,
+  and the warning stays.
 - **DJI Fly does not write the format DJI documents.** It uses the `uav.com` namespace, one photo per waypoint and
   `parallel` action groups. A camera tilt and a photo at the same waypoint give a photo at the wrong angle.
 - **DJI Fly has no import.** It only lists missions it made, so `Controller` replaces the file of one of those, after backing
@@ -59,7 +60,7 @@ swift run groundline send site.json 1 <mission>  # replace a mission with flight
 - **MTP cannot overwrite**, so a cable pulled mid-copy leaves the mission's folder empty. `Controller` notes the backup before
   it deletes anything, lists that mission as unfinished, and finishes the job when it is replaced again.
 - **One Return Height covers every flight in a mission**, because it is one setting in DJI Fly. Use `Mission.returnHeight` and
-  `Mission.returnAboveGround`; a single flight's own numbers can be lower.
+  `Mission.wayHome`; a single flight's own numbers can be lower.
 
 Backups are in `~/Library/Application Support/Groundline/Backups`.
 
@@ -118,6 +119,6 @@ clearance. The fix keeps as much clearance as fits, and at least 10 m on top of 
   longest runway in a control zone that reaches the ground.
 - Queensland allows drones up to 2 kg in its parks and Western Australia needs no approval, so theirs are left out. `Parks` has
   the other states' rules, which come from each agency's own pages.
-- Return to Home flies a straight line, and is only held against the 120 m ceiling. It can cross a zone that the route goes
-  around, or go over a zone's 45 m or 90 m.
+- Return to Home flies a straight line, and can cross a no-fly zone that the route goes around. Nothing warns about that. Its
+  height is held against the limits themselves, without the 2 m or 10 m that ground heights can be out.
 - The airspace map is in `~/Library/Application Support/Groundline/Airspace.json`.

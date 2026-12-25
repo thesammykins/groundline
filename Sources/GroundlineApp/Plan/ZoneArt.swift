@@ -97,6 +97,18 @@ extension Zone {
     static let times = URL(string: "https://www.airservicesaustralia.com/naips/Fua")!
 }
 
+extension WayHome {
+    /// Rounded up, so a little over a limit doesn't read as the limit.
+    var height: String { metres(aboveGround.rounded(.up)) }
+
+    /// The limit it is held to, and where that comes from.
+    var rule: String {
+        let limit = metres(limit).replacing(" ", with: "\u{A0}")  // Keeps the "m" on the number's line.
+        guard let zone else { return "The limit is \(limit)." }
+        return "The limit \(zone.kind == .approach ? "where planes come in to" : "near") \(zone.name) is \(limit)."
+    }
+}
+
 extension [Zone] {
     /// The edges of these airports' own grounds. A Mini can't cross them at any height, and the airspace map doesn't have them.
     var boundaries: String { count == 1 ? "\(self[0].name)’s boundary" : "the boundaries of \(map(\.name).formatted(.list(type: .and)))" }

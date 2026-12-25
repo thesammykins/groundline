@@ -9,6 +9,8 @@ public struct Mission: Sendable {
     public let survey: SurveyShape?
     /// Every zone a flight passes through, whether or not that stops it.
     public let zones: Set<Zone.ID>
+    /// The straight line home that goes furthest over a height limit, or comes closest to one.
+    public let wayHome: WayHome?
 
     public var isReady: Bool { flights.allSatisfy { $0.check.blocking.isEmpty } }
 
@@ -25,22 +27,23 @@ public struct Mission: Sendable {
     /// Height to set for Return to Home in DJI Fly, high enough for every flight.
     public var returnHeight: Double { flights.map(\.check.returnHeight).max() ?? 0 }
 
-    /// How high above the ground Return to Home gets with that one setting. A flight that would
-    /// have managed with a lower one gets higher than its own check says.
-    public var returnAboveGround: Double { highestReturn?.aboveGround ?? 0 }
-
-    /// The straight line home that gets highest above the ground: where it starts, and how high.
-    public var highestReturn: (start: Coordinate, aboveGround: Double)? {
-        let height = returnHeight
-        return flights.flatMap { flight in
-            [(flight.check.returnStart, flight.check.returnAboveGround), (flight.check.lowestReturnStart, height - flight.check.lowestOnReturn)]
-        }.compactMap { start, aboveGround in start.map { ($0, aboveGround) } }.max { $0.1 < $1.1 }
-    }
-
     /// Max Altitude to set in DJI Fly, with room for the route and for Return to Home.
     public var maxAltitude: Double {
         (max(flights.map(\.check.highestAboveTakeOff).max() ?? 0, returnHeight) + 10).rounded(.up)
     }
+}
+
+/// One of the straight lines Return to Home can fly.
+public struct WayHome: Sendable {
+    /// Where on the route it starts.
+    public let start: Coordinate
+    public let aboveGround: Double
+    public let limit: Double
+    /// The zone that sets the limit. Nil for the ceiling.
+    public let zone: Zone?
+
+    public var isOver: Bool { over > 0 }
+    var over: Double { aboveGround - limit }
 }
 
 /// What to set in DJI Fly by hand. No mission file seen so far holds any of it.

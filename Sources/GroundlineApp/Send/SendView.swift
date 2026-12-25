@@ -166,8 +166,8 @@ struct SendView: View {
         VStack(alignment: .leading, spacing: 10) {
             if isAsking {
                 Text(question)
-                if model.mission.returnAboveGround > model.plan.limits.ceiling {
-                    Text("Return to Home can reach \(metres(model.mission.returnAboveGround)) above the ground.").foregroundStyle(.red)
+                if let way = model.mission.wayHome, way.isOver {
+                    Text("Return to Home can reach \(way.height) above the ground. \(way.rule)").foregroundStyle(.red)
                 }
                 if let low = model.mission.lowFlying(model.plan) { Text(low).foregroundStyle(.red) }
             } else if case .failed(let reason, _) = model.phase {

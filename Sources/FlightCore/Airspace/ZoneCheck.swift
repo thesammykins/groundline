@@ -90,6 +90,35 @@ public struct ZoneCheck: Sendable {
         return ([p] + (0..<(metres > 0 ? 8 : 0)).map { p + Point(0, metres).rotated(clockwise: Double($0) * 45) }).contains { p in wanted.contains { $0.shape.contains(p) } }
     }
 
+    /// How high above the ground a drone may be here, and the zone that says so when it is less than the ceiling.
+    /// Zones it can't be in at all don't count.
+    func limit(at p: Point, under ceiling: Double) -> (metres: Double, zone: Zone?) {
+        entries.reduce((ceiling, nil)) { lowest, entry in
+            guard let limit = entry.limit, limit > 0, limit < lowest.metres, entry.shape.contains(p) else { return lowest }
+            return (limit, entry.zone)
+        }
+    }
+
+    /// The straight line home that goes furthest over a limit, with Return Height set once for all the flights.
+    func wayHome(of flights: [Flight], over elevation: ElevationGrid, under ceiling: Double) -> WayHome? {
+        guard let home = elevation.ground(at: frame.origin) else { return nil }
+        let returnHeight = flights.map(\.check.returnHeight).max() ?? 0
+        var highest: WayHome?
+        for waypoint in flights.flatMap(\.waypoints) {
+            // DJI flies home at the set height, or at the current height when that is greater.
+            let from = frame.point(waypoint.place), height = max(returnHeight, waypoint.height) + home, steps = max(1, Int(from.length / 5))
+            for step in 0...steps {
+                let p = from * (Double(step) / Double(steps))
+                guard let ground = elevation.ground(at: frame.coordinate(p)) else { continue }
+                let limit = limit(at: p, under: ceiling)
+                if height - ground - limit.metres > highest?.over ?? -.infinity {
+                    highest = WayHome(start: waypoint.place, aboveGround: height - ground, limit: limit.metres, zone: limit.zone)
+                }
+            }
+        }
+        return highest
+    }
+
     /// What a flight goes into that it can't, the strictest first, and every zone it passes through at all.
     func hold(_ flight: Flight, over elevation: ElevationGrid) -> (issues: [FlightIssue], zones: Set<Zone.ID>) {
         guard !entries.isEmpty, let home = elevation.ground(at: frame.origin) else { return ([], []) }

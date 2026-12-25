@@ -45,8 +45,8 @@ private struct MapScene {
     /// How much of the flight to draw, from 0 to 1.
     var drawn = 1.0
     var takeOff: Coordinate?
-    /// The straight line home, when it goes over the ceiling.
-    var wayHome: (start: Coordinate, aboveGround: Double)?
+    /// The straight line home, when it goes over a height limit.
+    var wayHome: WayHome?
     var zones: [Zone] = []
 
     var path: FlightPath? { paths.isEmpty ? nil : paths[min(flight, paths.count - 1)] }
@@ -639,7 +639,7 @@ private final class HandlesView: NSView {
         pen.stroke(face, .white, 3)
     }
 
-    /// A dashed line from where Return to Home would get highest, and how high that is.
+    /// A dashed line from where Return to Home would go furthest over a limit, and how high that is.
     private func drawWayHome(_ projection: Projection, _ pen: Pen) {
         guard let home = scene.takeOff, let way = scene.wayHome, scene.drawn == 1 else { return }
         let from = projection.point(MKMapPoint(way.start)), to = projection.point(MKMapPoint(home)), line = CGMutablePath()
@@ -653,7 +653,7 @@ private final class HandlesView: NSView {
         pen.context.addPath(CGPath(roundedRect: CGRect(x: middle.x - 32, y: middle.y - 10, width: 64, height: 20), cornerWidth: 6, cornerHeight: 6, transform: nil))
         pen.context.setFillColor(NSColor.black.withAlphaComponent(0.7).cgColor)
         pen.context.fillPath()
-        draw("\(metres(way.aboveGround)) up", at: middle, size: 12, .white, centred: true)
+        draw("\(way.height) up", at: middle, size: 12, .white, centred: true)
     }
 
     /// Every flight at once, because rings or rows on different batteries belong together, with

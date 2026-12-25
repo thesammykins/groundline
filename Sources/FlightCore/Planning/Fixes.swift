@@ -21,7 +21,7 @@ public struct Fix: Sendable, Equatable {
 }
 
 extension Planner {
-    /// Whatever clears what stops the plan, or keeps Return to Home under the ceiling, the best first.
+    /// Whatever clears what stops the plan, or keeps Return to Home under the height limits, the best first.
     /// Empty when nothing is wrong or only the pilot can decide what to change.
     public static func fixes(for plan: FlightPlan, _ mission: Mission, over elevation: ElevationGrid, avoiding zones: ZoneMap?) -> [Fix] {
         let blocking = mission.flights.flatMap(\.check.blocking)
@@ -30,7 +30,7 @@ extension Planner {
                 ?? loweredWithLessClearance(plan, under: closed.limit, over: elevation, avoiding: zones) : nil
             return [lower, cutBack(plan, mission, over: elevation, avoiding: zones)].compactMap(\.self)
         }
-        if blocking.isEmpty ? mission.returnAboveGround > plan.limits.ceiling : blocking.allSatisfy(\.isBelowTakeOff) {
+        if blocking.isEmpty ? mission.wayHome?.isOver == true : blocking.allSatisfy(\.isBelowTakeOff) {
             return [betterTakeOff(for: plan, mission, over: elevation, avoiding: zones)].compactMap(\.self)
         }
         if case .tower(let tower) = plan.route, blocking.contains(where: \.isAboveCeiling) {
@@ -54,7 +54,8 @@ extension Planner {
     }
 
     /// The closest place where the whole route stays above take-off and the straight line home stays
-    /// under the ceiling. Failing that, one that gets clearly closer to it.
+    /// under the ceiling and the limits of the zones it crosses. Failing that, one that gets clearly closer to them.
+    /// `mayNeedLowering` is for a route that is still too high for a zone, so only the ceiling counts.
     private static func betterTakeOff(for plan: FlightPlan, _ mission: Mission, over elevation: ElevationGrid, avoiding zones: ZoneMap?,
                                       mayNeedLowering: Bool = false) -> Fix? {
         guard let home = elevation.ground(at: plan.takeOff) else { return nil }
@@ -66,19 +67,21 @@ extension Planner {
         let low = Point(site.map(\.x).min()! - 60, site.map(\.y).min()! - 60), high = Point(site.map(\.x).max()! + 60, site.map(\.y).max()! + 60)
         let across = max(high.x - low.x, high.y - low.y), step = max(5, across / 40), clearance = plan.tripLimits.clearance
 
-        /// How high above the ground the straight line home gets, taking off from here.
-        func highestReturn(to place: Point) -> Double {
-            var top = -Double.infinity, lines: [(height: Double, ground: Double)] = []
+        /// How far over a limit the straight line home gets, taking off from here. Less than nothing when it stays under them all.
+        func overLimit(to place: Point) -> Double {
+            var top = -Double.infinity, lines: [(height: Double, highest: Double)] = []
             for waypoint in route {
                 let steps = max(1, Int(place.distance(to: waypoint.point) / 12))
-                var ground = Double.infinity
+                var highest = Double.infinity
                 for step in 0...steps {
-                    guard let here = elevation.ground(at: frame.coordinate(place + (waypoint.point - place) * (Double(step) / Double(steps)))) else { continue }
-                    (ground, top) = (min(ground, here), max(top, here))
+                    let p = place + (waypoint.point - place) * (Double(step) / Double(steps))
+                    guard let here = elevation.ground(at: frame.coordinate(p)) else { continue }
+                    let limit = mayNeedLowering ? plan.limits.ceiling : check.limit(at: p, under: plan.limits.ceiling).metres
+                    (highest, top) = (min(highest, here + limit), max(top, here))
                 }
-                lines.append((waypoint.height, ground))
+                lines.append((waypoint.height, highest))
             }
-            return lines.map { max($0.height, top + clearance) - $0.ground }.max() ?? .infinity
+            return lines.map { max($0.height, top + clearance) - $0.highest }.max() ?? .infinity
         }
 
         var spots: [Point] = []
@@ -105,18 +108,19 @@ extension Planner {
             plan.takeOff = frame.coordinate(spot)
             return Fix(kind: .takeOff, plan: plan)
         }
-        var best: (spot: Point, height: Double)?, failed: [Point] = []
+        var best: (spot: Point, over: Double)?, failed: [Point] = []
         for spot in spots {
             guard !Task.isCancelled else { return nil }
             guard failed.allSatisfy({ $0.distance(to: spot) > step * 3 }) else { continue }
-            let height = highestReturn(to: spot)
-            if height < best?.height ?? .infinity { best = (spot, height) }
-            guard height <= plan.limits.ceiling - 1 else { continue }
-            if let mission = planned(from: spot), mission.returnAboveGround <= plan.limits.ceiling { return moved(to: spot) }
+            let over = overLimit(to: spot)
+            if over < best?.over ?? .infinity { best = (spot, over) }
+            guard over <= -1 else { continue }
+            if let mission = planned(from: spot), mayNeedLowering || mission.wayHome?.isOver == false { return moved(to: spot) }
             failed.append(spot)
             if failed.count > 5 { break }
         }
-        guard let best, let better = planned(from: best.spot), !mission.isReady || better.returnAboveGround < mission.returnAboveGround * 0.85 else { return nil }
+        guard let best, let better = planned(from: best.spot) else { return nil }
+        if mission.isReady, let before = mission.wayHome, let after = better.wayHome, after.isOver, after.over >= before.over - before.aboveGround * 0.15 { return nil }
         return moved(to: best.spot)
     }
 

@@ -645,9 +645,9 @@ final class PlanEditor {
 
     // MARK: Fixes
 
-    /// The straight line home, when it goes over the ceiling and nothing else is wrong.
-    var wayHome: (start: Coordinate, aboveGround: Double)? {
-        guard let plan, let mission, mission.isReady, let way = mission.highestReturn, way.aboveGround > plan.limits.ceiling else { return nil }
+    /// The straight line home, when it goes over a height limit and nothing else is wrong.
+    var wayHome: WayHome? {
+        guard let mission, mission.isReady, let way = mission.wayHome, way.isOver else { return nil }
         return way
     }
 
