@@ -87,9 +87,10 @@ public final class USBTransport: MTPTransport {
         return service != 0
     }
 
+    /// USB matching finds nothing from a vendor ID alone, so this compares the property instead.
     private static func matching(_ kind: String) -> CFDictionary {
         let match = IOServiceMatching(kind)! as NSMutableDictionary
-        match["idVendor"] = dji
+        match[kIOPropertyMatchKey] = ["idVendor": dji]
         return match
     }
 
