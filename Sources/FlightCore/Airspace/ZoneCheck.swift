@@ -99,11 +99,12 @@ public struct ZoneCheck: Sendable {
         }
     }
 
-    /// The straight line home that goes furthest over a limit, with Return Height set once for all the flights.
-    func wayHome(of flights: [Flight], over elevation: ElevationGrid, under ceiling: Double) -> WayHome? {
-        guard let home = elevation.ground(at: frame.origin) else { return nil }
+    /// The straight line home that goes furthest over a limit, and the lowest any of them gets above the ground, with Return Height
+    /// set once for all the flights.
+    func waysHome(of flights: [Flight], over elevation: ElevationGrid, under ceiling: Double) -> (worst: WayHome?, lowest: Double) {
+        guard let home = elevation.ground(at: frame.origin) else { return (nil, .infinity) }
         let returnHeight = flights.map(\.check.returnHeight).max() ?? 0
-        var highest: WayHome?
+        var worst: WayHome?, lowest = Double.infinity
         for waypoint in flights.flatMap(\.waypoints) {
             // DJI flies home at the set height, or at the current height when that is greater.
             let from = frame.point(waypoint.place), height = max(returnHeight, waypoint.height) + home, steps = max(1, Int(from.length / 5))
@@ -111,12 +112,13 @@ public struct ZoneCheck: Sendable {
                 let p = from * (Double(step) / Double(steps))
                 guard let ground = elevation.ground(at: frame.coordinate(p)) else { continue }
                 let limit = limit(at: p, under: ceiling)
-                if height - ground - limit.metres > highest?.over ?? -.infinity {
-                    highest = WayHome(start: waypoint.place, aboveGround: height - ground, limit: limit.metres, zone: limit.zone)
+                lowest = min(lowest, height - ground)
+                if height - ground - limit.metres > worst?.over ?? -.infinity {
+                    worst = WayHome(start: waypoint.place, aboveGround: height - ground, limit: limit.metres, zone: limit.zone)
                 }
             }
         }
-        return highest
+        return (worst, lowest)
     }
 
     /// What a flight goes into that it can't, the strictest first, and every zone it passes through at all.

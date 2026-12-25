@@ -11,6 +11,8 @@ public struct Mission: Sendable {
     public let zones: Set<Zone.ID>
     /// The straight line home that goes furthest over a height limit, or comes closest to one.
     public let wayHome: WayHome?
+    /// The least any straight line home has below it. The clearance, unless the whole flight is higher.
+    public let lowestWayHome: Double
 
     public var isReady: Bool { flights.allSatisfy { $0.check.blocking.isEmpty } }
 

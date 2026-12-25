@@ -356,7 +356,9 @@ struct PlanSettings: View {
             return (issue.summary + on(blocked), true)
         }
         guard let way = mission.wayHome, way.isOver else { return nil }
-        return ("Flying straight home would take the drone \(way.height) above the ground. \(way.rule)", false)
+        var text = "Flying straight home would take the drone \(way.height) above the ground. \(way.rule)"
+        if case .clearance = editor.fixes?.first?.kind { text += " It can’t stay under that with \(metres(plan.limits.clearance)) clearance." }
+        return (text, false)
     }
 
     // MARK: Pieces
@@ -479,8 +481,8 @@ extension Mission {
     /// one prevents. The ground data has nothing on the ground, so only the pilot can check.
     func lowFlying(_ plan: FlightPlan) -> String? {
         let usual = Limits().clearance
-        if plan.route.subject == nil, let lowest = flights.map(\.check.lowestAboveGround).min(), lowest < usual {
-            return "This flight goes below \(metres(usual)). Check for trees, buildings and wires."
+        if plan.route.subject == nil, let lowest = flights.map(\.check.lowestAboveGround).min(), min(lowest, lowestWayHome.rounded()) < usual {
+            return "\(lowest < usual ? "This flight goes" : "Return to Home can go") below \(metres(usual)). Check for trees, buildings and wires."
         }
         let clearance = plan.limits.clearance, name = plan.route.passName.capitalized
         let low = Set(flights.flatMap(\.waypoints).filter { $0.aboveGround < clearance }.compactMap(\.pass)).sorted().map { $0 + 1 }

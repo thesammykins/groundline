@@ -26,12 +26,23 @@ extension Planner {
     public static func fixes(for plan: FlightPlan, _ mission: Mission, over elevation: ElevationGrid, avoiding zones: ZoneMap?) -> [Fix] {
         let blocking = mission.flights.flatMap(\.check.blocking)
         if let closed = mission.closedZone {
-            let lower = closed.limit > 0 ? lowered(plan, under: closed.limit, over: elevation, avoiding: zones)
-                ?? loweredWithLessClearance(plan, under: closed.limit, over: elevation, avoiding: zones) : nil
+            // Radar heights are far enough out that the pilot is told the lower limit to plan to.
+            let told = elevation.source == .radar30m ? closed.limit - elevation.source.margin : closed.limit
+            let lower = closed.limit > 0 ? lowered(plan, under: closed.limit, over: elevation, avoiding: zones, mustFit: false).map { Fix(kind: .stayUnder(told), plan: $0) }
+                ?? loweredWithLessClearance(plan, under: closed.limit, over: elevation, avoiding: zones, mustFit: false) : nil
             return [lower, cutBack(plan, mission, over: elevation, avoiding: zones)].compactMap(\.self)
         }
-        if blocking.isEmpty ? mission.wayHome?.isOver == true : blocking.allSatisfy(\.isBelowTakeOff) {
+        if !blocking.isEmpty, blocking.allSatisfy(\.isBelowTakeOff) {
             return [betterTakeOff(for: plan, mission, over: elevation, avoiding: zones)].compactMap(\.self)
+        }
+        if blocking.isEmpty, let way = mission.wayHome, way.isOver {
+            let moved = betterTakeOff(for: plan, mission, over: elevation, avoiding: zones)
+            guard way.zone != nil else { return [moved].compactMap(\.self) }
+            // Moving take-off changes nothing else, but if it isn't enough, flying lower may be.
+            if let moved, let after = try? Planner.mission(for: moved.plan, over: elevation, avoiding: zones), after.wayHome?.isOver == false { return [moved] }
+            let lower = lowered(plan, under: way.limit, over: elevation, avoiding: zones, mustFit: true).map { Fix(kind: .stayUnder(way.limit), plan: $0) }
+                ?? loweredWithLessClearance(plan, under: way.limit, over: elevation, avoiding: zones, mustFit: true)
+            return [lower ?? moved].compactMap(\.self)
         }
         if case .tower(let tower) = plan.route, blocking.contains(where: \.isAboveCeiling) {
             return [tallestTower(tower, in: plan, over: elevation, avoiding: zones)].compactMap(\.self)
@@ -129,53 +140,71 @@ extension Planner {
     /// Metres to leave between a drone and a zone it has been moved out of.
     private static let room = 25.0
 
-    /// The highest a survey or points can be flown, or the furthest out an orbit's rings can be, and stay under a zone's limit.
-    private static func lowered(_ plan: FlightPlan, under limit: Double, over elevation: ElevationGrid, avoiding zones: ZoneMap?) -> Fix? {
-        var plan = plan
-        // Radar heights are far enough out that the pilot is told the lower limit to plan to.
-        let kind = Fix.Kind.stayUnder(elevation.source == .radar30m ? limit - elevation.source.margin : limit)
-        func fits() -> Bool {
-            guard !Task.isCancelled, let mission = try? mission(for: plan, over: elevation, avoiding: zones) else { return false }
-            return !mission.flights.flatMap(\.check.blocking).contains { if case .inZone(_, limit, _) = $0 { true } else { false } }
+    /// The same flight lower and lower: a survey or points at each height under a zone's limit, or an orbit's rings closer and closer in.
+    private static func lowerFlights(of plan: FlightPlan, under limit: Double, over source: ElevationSource) -> [FlightPlan] {
+        let highest = (limit - source.margin).rounded(.down), lowest = plan.limits.heights(over: source).lowerBound
+        func with(_ route: Route) -> FlightPlan {
+            var plan = plan
+            plan.route = route
+            return plan
         }
         switch plan.route {
         case .survey(var survey):
-            let highest = min(survey.height, limit - elevation.source.margin).rounded(.down)
-            for height in stride(from: highest, through: plan.limits.heights(over: elevation.source).lowerBound, by: -1) {
+            return stride(from: min(survey.height.rounded(.down), highest), through: lowest, by: -1).map { height in
                 survey.height = height
-                plan.route = .survey(survey)
-                if fits() { return Fix(kind: kind, plan: plan) }
+                return with(.survey(survey))
             }
         case .orbit(var orbit):
-            guard let pixel = plan.pixel(from: 1) else { return nil }
+            guard let pixel = plan.pixel(from: 1) else { return [] }
+            var plans: [FlightPlan] = []
             while orbit.detail > max(pixel * orbit.nearest, 0.004) {
                 orbit.detail = max(orbit.detail * 0.94, pixel * orbit.nearest, 0.004)
-                plan.route = .orbit(orbit)
-                if fits() { return Fix(kind: kind, plan: plan) }
+                plans.append(with(.orbit(orbit)))
             }
+            return plans
         case .points(let points):
-            let highest = (limit - elevation.source.margin).rounded(.down)
-            for height in stride(from: highest, through: plan.limits.heights(over: elevation.source).lowerBound, by: -1) {
+            return stride(from: highest, through: lowest, by: -1).map { height in
                 var lower = points
                 for index in lower.stops.indices {
                     if case .aboveGround(let now) = lower.stops[index].height { lower.stops[index].height = .aboveGround(min(now, height)) }
                 }
-                plan.route = .points(lower)
-                if fits() { return Fix(kind: kind, plan: plan) }
+                return with(.points(lower))
             }
         case .tower, .facade:
             // The rings and rows stay where they are, but less clearance lowers the trips there and back.
-            if fits() { return Fix(kind: kind, plan: plan) }
+            return [plan]
         }
-        return nil
+    }
+
+    /// The highest of those that stays under the limit, and keeps the trip home under its limits too. When none does that without
+    /// more than twice the flying, it is the highest that only stays under itself, or nil if the trip home `mustFit`.
+    private static func lowered(_ plan: FlightPlan, under limit: Double, over elevation: ElevationGrid, avoiding zones: ZoneMap?, mustFit: Bool) -> FlightPlan? {
+        func fits(_ mission: Mission) -> Bool { mission.isReady && mission.wayHome?.isOver == false }
+        let flights = lowerFlights(of: plan, under: limit, over: elevation.source)
+        var highest: (plan: FlightPlan, minutes: Double)?
+        for lower in flights {
+            guard !Task.isCancelled else { return nil }
+            guard let mission = try? mission(for: lower, over: elevation, avoiding: zones),
+                  !mission.flights.flatMap(\.check.blocking).contains(where: { if case .inZone(_, limit, _) = $0 { true } else { false } }) else { continue }
+            if fits(mission) { return lower }
+            let minutes = mission.flights.reduce(0) { $0 + $1.check.minutes }
+            if let highest {
+                if minutes > highest.minutes * 2 { break }
+            } else {
+                highest = (lower, minutes)
+                // The lowest flight has the lowest trip home, so when that is still too high there is nothing to look for.
+                guard let last = flights.last, let lowest = try? Planner.mission(for: last, over: elevation, avoiding: zones), fits(lowest) else { break }
+            }
+        }
+        return mustFit ? nil : highest?.plan
     }
 
     /// The same with the most clearance that leaves room under the limit. It keeps 10 m above the real ground, however far out the heights are.
-    private static func loweredWithLessClearance(_ plan: FlightPlan, under limit: Double, over elevation: ElevationGrid, avoiding zones: ZoneMap?) -> Fix? {
+    private static func loweredWithLessClearance(_ plan: FlightPlan, under limit: Double, over elevation: ElevationGrid, avoiding zones: ZoneMap?, mustFit: Bool) -> Fix? {
         var plan = plan
         for clearance in stride(from: (plan.limits.clearance / 5).rounded(.up) * 5 - 5, through: elevation.source.margin + 10, by: -5) {
             plan.limits.clearance = clearance
-            if let fix = lowered(plan, under: limit, over: elevation, avoiding: zones) { return Fix(kind: .clearance(clearance), plan: fix.plan) }
+            if let lower = lowered(plan, under: limit, over: elevation, avoiding: zones, mustFit: mustFit) { return Fix(kind: .clearance(clearance), plan: lower) }
         }
         return nil
     }

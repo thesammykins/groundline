@@ -34,8 +34,10 @@ swift run groundline send site.json 1 <mission>  # replace a mission with flight
   the 45 m or 90 m of a zone it crosses. That warns, and doesn't stop the flight.
 - **`Planner.fixes` only offers what it has planned again.** It moves take-off, flies less of a tower that is too
   tall, flies lower in a zone with a height limit, with less clearance if it has to, or cuts an area back to 25 m outside a zone.
-  On a hill no take-off point may keep Return to Home under the limits. Then it offers the best one if that is at least 15% lower,
-  and the warning stays.
+- **Flying lower in a zone also keeps Return to Home under its limit**, unless that more than doubles the flying time. When only
+  Return to Home is over, it tries a new take-off point first, then flying lower, then less clearance. Return Height is the highest
+  ground plus the clearance, so flying lower often isn't enough. On a hill nothing may be. Then it offers the best take-off point if
+  that is at least 15% lower, and the warning stays.
 - **DJI Fly does not write the format DJI documents.** It uses the `uav.com` namespace, one photo per waypoint and
   `parallel` action groups. A camera tilt and a photo at the same waypoint give a photo at the wrong angle.
 - **DJI Fly has no import.** It only lists missions it made, so `Controller` replaces the file of one of those, after backing

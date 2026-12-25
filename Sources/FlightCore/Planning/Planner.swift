@@ -94,8 +94,9 @@ public enum Planner {
             flights[index].check.block(held.issues)
             entered.formUnion(held.zones)
         }
+        let home = check.waysHome(of: flights, over: elevation, under: plan.limits.ceiling)
         return Mission(flights: flights, elevation: elevation.source, camera: Self.settings(plan, camera, chunks), survey: survey, zones: entered,
-                       wayHome: check.wayHome(of: flights, over: elevation, under: plan.limits.ceiling))
+                       wayHome: home.worst, lowestWayHome: home.lowest)
     }
 
     /// What a line keeps when the timer takes its photos: both ends, and where a road bends.
