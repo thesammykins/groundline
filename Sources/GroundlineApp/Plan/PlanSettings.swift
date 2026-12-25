@@ -250,7 +250,7 @@ struct PlanSettings: View {
                 if !(plan.route.subject is Orbit), let unseen = editor.passes.map(\.lowestSeen).min(), unseen > 0.5 {
                     Text("The lowest \(metres(max(unseen, 1))) isn’t in any photo.").fixedSize(horizontal: false, vertical: true)
                 }
-                if let low = mission.lowPasses(of: plan) { Text(low).fixedSize(horizontal: false, vertical: true) }
+                if let low = mission.lowFlying(plan) { Text(low).fixedSize(horizontal: false, vertical: true) }
             }
         }
         if !editor.isLoadingGround, !editor.groundFailed {
@@ -337,8 +337,15 @@ struct PlanSettings: View {
             return mission.flights.count > 1 ? " This is on \(batteries.count > 1 ? "batteries" : "battery") \(names)." : ""
         }
         if let closed = mission.closedZone {
-            let summary = FlightIssue.inZone(closed.zone, limit: closed.limit, isWhole: closed.isWhole).summary
-            return (summary + (closed.flights.count < mission.flights.count ? on(closed.flights) : ""), true)
+            var text = FlightIssue.inZone(closed.zone, limit: closed.limit, isWhole: closed.isWhole).summary
+            if closed.flights.count < mission.flights.count { text += on(closed.flights) }
+            // Otherwise a plan a little under the limit is stopped for being over it.
+            if closed.limit > 0, mission.elevation == .radar30m {
+                let margin = mission.elevation.margin
+                text += " Ground heights here can be \(metres(margin)) out, so plan under \(metres(closed.limit - margin))."
+            }
+            if case .clearance = editor.fixes?.first?.kind { text += " Your \(metres(plan.limits.clearance)) clearance is too close to that." }
+            return (text, true)
         }
         let blocked = mission.flights.indices.filter { !mission.flights[$0].check.blocking.isEmpty }
         if let first = blocked.first, let issue = mission.flights[first].check.blocking.first {
@@ -468,8 +475,13 @@ private extension Zone {
 }
 
 extension Mission {
-    /// Says which rings or rows go under the clearance. The ground data has nothing on the ground, so only the pilot can check.
-    func lowPasses(of plan: FlightPlan) -> String? {
+    /// Says which rings or rows go under the clearance, or that a flight with less clearance than usual does what the usual
+    /// one prevents. The ground data has nothing on the ground, so only the pilot can check.
+    func lowFlying(_ plan: FlightPlan) -> String? {
+        let usual = Limits().clearance
+        if plan.route.subject == nil, let lowest = flights.map(\.check.lowestAboveGround).min(), lowest < usual {
+            return "This flight goes below \(metres(usual)). Check for trees, buildings and wires."
+        }
         let clearance = plan.limits.clearance, name = plan.route.passName.capitalized
         let low = Set(flights.flatMap(\.waypoints).filter { $0.aboveGround < clearance }.compactMap(\.pass)).sorted().map { $0 + 1 }
         guard let first = low.first, let last = low.last else { return nil }

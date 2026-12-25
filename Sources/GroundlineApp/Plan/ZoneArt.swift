@@ -123,6 +123,7 @@ extension Fix {
         case .takeOff: "Move Take-off"
         case .towerHeight: "Lower the Top"
         case .stayUnder(let limit): "Stay Under \(metres(limit))"
+        case .clearance(let clearance): "Lower Clearance to \(metres(clearance))"
         case .keepOut(.park): "Keep Out of the Park"
         case .keepOut(.restricted): "Keep Out of the Area"
         case .keepOut: "Keep Out of the Zone"

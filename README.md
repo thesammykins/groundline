@@ -32,8 +32,9 @@ swift run groundline send site.json 1 <mission>  # replace a mission with flight
   waypoint is up a hill, the climb alone can break the ceiling.
 - **Return to Home flies a straight line**, not the route. `FlightCheck.returnAboveGround` says how high that gets.
 - **`Planner.fixes` only offers what it has planned again.** It moves take-off to lower ground, flies less of a tower that is too
-  tall, flies lower in a zone with a height limit, or cuts an area back to 25 m outside a zone. On a steep hill no take-off point
-  may keep Return to Home under the ceiling. Then it offers the best one if that is at least 15% lower, and the warning stays.
+  tall, flies lower in a zone with a height limit, with less clearance if it has to, or cuts an area back to 25 m outside a zone.
+  On a steep hill no take-off point may keep Return to Home under the ceiling. Then it offers the best one if that is at least
+  15% lower, and the warning stays.
 - **DJI Fly does not write the format DJI documents.** It uses the `uav.com` namespace, one photo per waypoint and
   `parallel` action groups. A camera tilt and a photo at the same waypoint give a photo at the wrong angle.
 - **DJI Fly has no import.** It only lists missions it made, so `Controller` replaces the file of one of those, after backing
@@ -48,7 +49,7 @@ swift run groundline send site.json 1 <mission>  # replace a mission with flight
 - **Photos that all look straight down can bend flat ground into a dome.** `Survey.cross` adds two lines with the camera 60° down,
   about a tenth of the photos. They come last, in the order that adds the least flying. A map saved without `cross` opens without it.
 - **Rings and rows go below the clearance setting**, down to 5 m above LiDAR ground or 15 m above radar ground, because they
-  have to see under the eaves. `Mission.lowPasses` warns, since the ground data has no trees, buildings or wires. The trips there
+  have to see under the eaves. `Mission.lowFlying` warns, since the ground data has no trees, buildings or wires. The trips there
   and back, and Return Height, keep the clearance and also clear the subject: see `FlightPlan.tripLimits`.
 - **A facade holds one compass heading along each row** (`smoothTransition`). None of the DJI Fly missions its files were checked
   against uses that mode, so fly a short facade before relying on it.
@@ -97,7 +98,8 @@ zones.
 | Helipad | 1,389 m around it | None. The pilot is told to land if a helicopter comes |
 
 The airport shapes follow Attachment C of CASA's RPAS Platform Operating Rules, 4.1. The 2 m and 10 m kept clear of the ceiling
-are kept clear of the 45 m and 90 m limits too.
+are kept clear of the 45 m and 90 m limits too. Over radar ground that leaves a Mini 35 m, which is too close to the usual 30 m
+clearance. The fix keeps as much clearance as fits, and at least 10 m on top of what the heights can be out.
 
 | Data | From | Asked for |
 | --- | --- | --- |
@@ -116,5 +118,6 @@ are kept clear of the 45 m and 90 m limits too.
   longest runway in a control zone that reaches the ground.
 - Queensland allows drones up to 2 kg in its parks and Western Australia needs no approval, so theirs are left out. `Parks` has
   the other states' rules, which come from each agency's own pages.
-- Return to Home flies a straight line, and only its height is checked. It can cross a zone that the route goes around.
+- Return to Home flies a straight line, and is only held against the 120 m ceiling. It can cross a zone that the route goes
+  around, or go over a zone's 45 m or 90 m.
 - The airspace map is in `~/Library/Application Support/Groundline/Airspace.json`.

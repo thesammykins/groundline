@@ -169,7 +169,7 @@ struct SendView: View {
                 if model.mission.returnAboveGround > model.plan.limits.ceiling {
                     Text("Return to Home can reach \(metres(model.mission.returnAboveGround)) above the ground.").foregroundStyle(.red)
                 }
-                if let low = model.mission.lowPasses(of: model.plan) { Text(low).foregroundStyle(.red) }
+                if let low = model.mission.lowFlying(model.plan) { Text(low).foregroundStyle(.red) }
             } else if case .failed(let reason, _) = model.phase {
                 Text(reason).foregroundStyle(.red).textSelection(.enabled)
             }
