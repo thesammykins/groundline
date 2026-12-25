@@ -126,7 +126,8 @@ the cloud. DJI says mission upload needs DJI Fly 1.17.0 and isn't offered in the
 
 ## Getting in
 
-The RC 2 has a USB debugging interface, but DJI's version of the program behind it never answers. The way round that is OpenKatmai's
+The RC 2 has a USB debugging interface, but DJI's version of the program behind it never answers. An app that waits for it has to give
+up by itself, and Groundline does after 3 seconds. The way round that is OpenKatmai's
 (reported), changed to stay off the network.
 
 1. **DJI's service app runs shell commands.** `DJI-Factory-Assistant.apk`, called 开发助手 on the controller, installs as an
@@ -158,6 +159,9 @@ its shared files, and it can't use `run-as` or `/data/local/tmp`. USB file trans
   for over three minutes. The script now moves itself to its own process group, under `/dev/memcg/apps/uid_1000/`, before it starts.
 - **A timer that shares the app's output freezes the app.** The 30-minute timer is now a separate process. We tested it at 20 seconds
   and haven't waited out the full 30 minutes.
+
+The script works again after a restart. Until then `groundline-status.txt` still holds the last run's `READY`, so it can't show whether
+access is on.
 
 To turn access off early, stop the replacement, then run `setprop ctl.start adbd`. DJI's own comes back about a second later, and the
 cable can stay in.
@@ -208,11 +212,12 @@ mission IDs, `author`, `startPointLocation` and `pointPosition`. The controller'
 | Mode | Interfaces |
 | --- | --- |
 | `2CA3:1021`, file transfer | 0 is DJI's own (255/67/1), 1 is MTP (6/1/1), 2 is debugging (255/66/1) |
-| `18D1:4EE7` | Debugging only. We don't know what starts it |
+| `18D1:4EE7` | Debugging only. The RC 2 shows this for about 16 seconds while it starts, before `2CA3:1021` |
 
 - On macOS, matching the USB device on `idVendor` alone finds nothing. Put it inside `IOPropertyMatch`.
 - An `adb` server that was already running never saw the controller. A new one on another port did:
   `ANDROID_ADB_SERVER_PORT=5038 adb devices`. Groundline speaks the protocol itself and doesn't need `adb`.
+- An `adb` server that does see the controller keeps the debugging interface to itself, so Groundline can't get in until it stops.
 
 ## What didn't work
 
@@ -228,7 +233,7 @@ mission IDs, `author`, `startPointLocation` and `pointPosition`. The controller'
 ## Not tested
 
 - This repository's agent and the app's experimental setting on a real RC 2.
-- Access after the controller restarts, and the full 30-minute timer.
+- The full 30-minute timer.
 - Deleting an added mission in DJI Fly, and flying one.
 - Any other controller, system build or DJI Fly version.
 - Once, Waypoint disappeared from DJI Fly after it restarted with the drone on. It came back 3 seconds after the drone reconnected. We

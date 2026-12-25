@@ -7,6 +7,8 @@ public protocol BulkTransport: AnyObject {
     /// `maxPacketSize`.
     func read(upTo count: Int) throws -> Data
     var maxPacketSize: Int { get }
+    /// How long a transfer may take, in seconds.
+    var patience: Double { get set }
 }
 
 /// What a DJI RC shares over USB.
@@ -24,13 +26,11 @@ public final class USBTransport: BulkTransport {
     private let input: IOUSBHostPipe
     private let output: IOUSBHostPipe
     public let maxPacketSize: Int
-    /// In seconds. A command can take half a minute to print anything while DJI Fly starts.
-    private let patience: Double
+    public var patience = 20.0
 
     /// Opens the DJI controller that is plugged in.
     public init(_ purpose: USBPurpose) throws {
         guard Self.isControllerPluggedIn else { throw ControllerError.notConnected }
-        patience = purpose == .files ? 20 : 60
         let missing = purpose == .files ? ControllerError.notSharingFiles : .noAccess
         guard let service = Self.interface(for: purpose) else { throw missing }
         defer { IOObjectRelease(service) }

@@ -26,6 +26,8 @@ final class ADBSession {
     /// Nil when the controller wants a key.
     init?(_ transport: any BulkTransport) throws {
         self.transport = transport
+        // DJI's own software never answers, and one that does takes milliseconds.
+        transport.patience = 3
         try send(Kind.connect, 0x0100_0001, UInt32(Self.mostData), Data("host::\0".utf8))
         while true {
             let packet = try receive()
@@ -33,6 +35,8 @@ final class ADBSession {
             // Anything else was meant for an app that had this open before.
             guard packet.kind == Kind.connect else { continue }
             limit = Int(packet.to)
+            // A command can take half a minute to print anything while DJI Fly starts.
+            transport.patience = 60
             return
         }
     }

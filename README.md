@@ -18,7 +18,7 @@ The app asks where you are flying, then what you are capturing:
 `FlightCore` does the work. `GroundlineApp` is the Mac app and `groundline` is a command line over the same code.
 
 ```
-App/build.sh                                     # builds App/build/Groundline.app
+App/build.sh                                     # builds App/build/Groundline.app; needs Xcode, not just its command line tools
 swift run groundline plan site.json flights/     # one KMZ per battery
 swift run groundline controller                  # list the missions on a plugged-in DJI RC; changes nothing
 swift run groundline send site.json 1 <mission>  # replace a mission with flight 1
