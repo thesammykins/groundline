@@ -25,7 +25,8 @@ swift run groundline send site.json 1 <mission>  # replace a mission with flight
 swift run groundline setup ~/Downloads           # experimental: copy what docs/RC2-SETUP.md needs to an RC 2
 ```
 
-[docs/RC2-SETUP.md](docs/RC2-SETUP.md) is how a pilot gets flights onto an RC 2.
+[docs/RC2-SETUP.md](docs/RC2-SETUP.md) is how a pilot gets flights onto an RC 2. [docs/RC2-ROOT.md](docs/RC2-ROOT.md) is how to get root on
+one, with the app in `Link`.
 [docs/RC2-INTERNALS.md](docs/RC2-INTERNALS.md) is everything we know about how DJI Fly keeps missions there, for anyone building on it.
 
 ## What is easy to get wrong
@@ -53,9 +54,10 @@ swift run groundline setup ~/Downloads           # experimental: copy what docs/
 - **DJI Fly has no import.** It only lists missions in its own database, so `Controller` replaces the file of one of those, after
   backing it up, and copies the drone's model code from it. The app only picks two-point missions by itself, and asks before it
   replaces anything the pilot saved.
-- **Adding missions to that database is a hack**, off until the pilot turns it on in Settings, and for an RC 2 only. `ControllerSetup`
-  gets access, `MissionList` changes one row at a time through `App/Agent/agent.c`, and the plan's `sent` remembers which missions it
-  made so it can update them. If DJI changes the table, nothing is written and the app replaces files instead.
+- **Adding missions to that database is a hack**, off until the pilot turns it on in Settings, and for an RC 2 only. The app in `Link`
+  gets access, or `ControllerSetup` does with more steps. `MissionList` changes one row at a time through `App/Agent/agent.c`, and the
+  plan's `sent` remembers which missions it made so it can update them. If DJI changes the table, nothing is written and the app replaces
+  files instead.
 - **The files go on before the row, and DJI Fly restarts after a mission changes.** Otherwise it can upload a mission that isn't there
   yet, or open the old flight and save it back.
 - **DJI Fly keeps the camera out of the mission.** Lens, photo or video mode, photo size, shutter and white balance are all set

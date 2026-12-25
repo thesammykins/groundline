@@ -3,9 +3,9 @@
 DJI Fly has no import, and DJI documents none of this. These are the notes from working out how to put missions on an RC 2 from a
 Mac: what is stored where, how a new mission gets into DJI Fly's list, and what didn't work.
 
-**This is a hack.** It depends on a DJI service app, a patched system program and private parts of DJI Fly. Any update from DJI
-can break it. The better way to send a flight is to overwrite a mission you saved for that purpose, which needs none of it. See
-[RC2-SETUP.md](RC2-SETUP.md) for both.
+**This is a hack.** It depends on root access DJI meant to keep closed and on private parts of DJI Fly. Any update from DJI can break it.
+Overwriting a mission you saved for that purpose needs none of it. See [RC2-SETUP.md](RC2-SETUP.md) for both, and
+[RC2-ROOT.md](RC2-ROOT.md) for root.
 
 Everything here was seen on one RC 2 unless it is marked:
 
@@ -37,6 +37,7 @@ transfer. The paths start with `/storage/emulated/0/Android/data/dji.go.v5/files
 - DJI Fly writes the namespace `http://www.uav.com/wpmz/1.0.2`. DJI's documents say `http://www.dji.com/wpmz/1.0.2`, and files that
   use it were on the controller too. The [README](../README.md) lists the other differences from DJI's documents.
 - MTP can't overwrite a file. Groundline deletes the old one, then adds the new one and reads it back.
+- MTP gives file times in the controller's own time zone, without saying which. If the computer is set to another one, the times are wrong.
 
 ## The mission list
 
@@ -59,7 +60,7 @@ CREATE TABLE `way_point_main_table` (
 | `filePath`, `coverImagePaths` | Full paths of the KMZ and the picture |
 | `name` | The title in the list. DJI Fly's own look like `YYYY-MM-DD HH:MM:SS` |
 | `author` | A 19-digit number, the pilot's DJI account (inferred) |
-| `createTime`, `updateTime` | Epoch milliseconds. The list shows the newest `updateTime` first |
+| `createTime`, `updateTime` | Epoch milliseconds. The list shows the newest `updateTime` first, except that a mission you have just opened moved to the top |
 | `pointImagePathStr` | Empty in every row we saw |
 | `startPointLocation` | The first point, as plain `latitude,longitude` |
 | `wpCount` | Number of points, shown as the 19 in `1.07km(19)` |
@@ -101,9 +102,8 @@ there is no way to tell which happened.
 ### Replacing only the file
 
 This is what Groundline does unless the experimental setting is on. The list keeps the old name, picture, distance and number of
-points, because those are in the row. One of our test missions still says 57 points and has 25. DJI Fly opens the new flight after it
-restarts (reported by Dronelink). That fits the log, where DJI Fly reads the KMZ as it opens a mission, but we haven't confirmed it by
-opening one.
+points, because those are in the row. After a restart, DJI Fly opens the new flight all the same: one of our test missions says
+`1.07km(19)` in the list and opens with its new 69 points. Opening a mission without saving it writes nothing to the database.
 
 ### The picture
 
@@ -127,8 +127,15 @@ the cloud. DJI says mission upload needs DJI Fly 1.17.0 and isn't offered in the
 ## Getting in
 
 The RC 2 has a USB debugging interface, but DJI's version of the program behind it never answers. An app that waits for it has to give
-up by itself, and Groundline does after 3 seconds. The way round that is OpenKatmai's
-(reported), changed to stay off the network.
+up by itself, and Groundline does after 3 seconds.
+
+**The simplest way in is to set `ro.boot.dbg_cnt`.** DJI's own program then answers as root, with no key. [RC2-ROOT.md](RC2-ROOT.md) covers
+that. On Groundline's side the two ways differ in one place: root stays on after a send, so `MissionList` only turns access off when it is
+the system user.
+
+### DJI's service app
+
+The first way we found is OpenKatmai's (reported), changed to stay off the network.
 
 1. **DJI's service app runs shell commands.** `DJI-Factory-Assistant.apk`, called 开发助手 on the controller, installs as an
    update to the one in `/vendor/app/dpad_fuli` and runs as Android's system user, UID 1000. Its page SHELL命令测试 runs whatever is typed.
@@ -143,6 +150,8 @@ up by itself, and Groundline does after 3 seconds. The way round that is OpenKat
 
 The APK's signing certificate has the SHA-256 `a4aa1cdd2ea580cbbe67486b5f6f3cfea83f488889995afa70793daa516687da`. The same APK is in
 DJI's signed 07.00.0100 firmware (reported). The bootloader stays locked and no firmware changes.
+
+DJI turns the service app off each time the controller starts. We saw its setting go from default to disabled across a restart.
 
 UID 1000 can install apps, start and stop them, take screenshots and write to `/data/app`. It can't read DJI Fly's private folder or
 its shared files, and it can't use `run-as` or `/data/local/tmp`. USB file transfer covers the shared files, and works at the same time.
@@ -172,7 +181,8 @@ Android's `am attach-agent dji.go.v5 '<library>=<options>'` loads a native libra
 its database. It works because the RC 2's build has `ro.debuggable=1` (inferred), though DJI Fly itself isn't marked debuggable.
 
 - The library has to be 32-bit, and somewhere DJI Fly can read. `/data/app/groundline-agent` works. Android may clear unknown folders
-  there when it starts (reported), and Groundline removes it after each send.
+  there when it starts (reported), and Groundline removes it after each send. The one time we loaded an agent from `/data/local/tmp`, DJI
+  Fly crashed.
 - When DJI Fly is closed, `am attach-agent` exits with 255. Just after it opens, an answer can take 10 seconds.
 - Android runs an agent a second time if the first run reports a failure, so it must be safe to run twice.
 - We don't know whether DJI can tell.
@@ -181,8 +191,8 @@ Groundline's is [agent.c](../App/Agent/agent.c). It runs one statement in a tran
 Each statement also checks that the columns are the ones above, so if DJI changes the table, nothing is written and the app goes back to
 replacing files.
 
-**The database steps were proven on the RC 2 with an earlier agent.** The one in this repository does the same things and has only run
-against a simulated RC 2.
+It has added and updated missions on the RC 2 with root access, including an update while the old flight was open in DJI Fly and one while
+DJI Fly was still starting. The other rows were identical before and after.
 
 ### Checking for a drone
 
@@ -213,6 +223,10 @@ mission IDs, `author`, `startPointLocation` and `pointPosition`. The controller'
 | --- | --- |
 | `2CA3:1021`, file transfer | 0 is DJI's own (255/67/1), 1 is MTP (6/1/1), 2 is debugging (255/66/1) |
 | `18D1:4EE7` | Debugging only. The RC 2 shows this for about 16 seconds while it starts, before `2CA3:1021` |
+| `18D1:4EE1` | File transfer only |
+
+The RC 2 leaves USB more than once while it starts. In one restart with Groundline Link on it, it showed up as `18D1:4EE7` after 11 seconds
+and as `2CA3:1021` after 28, then dropped out once more when `adbd` restarted, and was ready as root after 33. Wait for it to settle.
 
 - On macOS, matching the USB device on `idVendor` alone finds nothing. Put it inside `IOPropertyMatch`.
 - An `adb` server that was already running never saw the controller. A new one on another port did:
@@ -224,7 +238,7 @@ mission IDs, `author`, `startPointLocation` and `pointPosition`. The controller'
 | Tried | Result |
 | --- | --- |
 | Copying a new mission folder over USB | Never listed |
-| DJI's own USB debugging | Stays `offline`. It stops before it checks any key on retail controllers (reported) |
+| DJI's own USB debugging, as it comes | Stays `offline`. It stops before it checks any key, until `ro.boot.dbg_cnt` is set |
 | DJI Fly's file providers | Only reach shared storage |
 | Android backup | The phone app turns it off, and we didn't get a copy of the list this way |
 | Unlocking the bootloader | **Don't.** It can't be undone and can stop DJI Fly working (reported) |
@@ -232,8 +246,9 @@ mission IDs, `author`, `startPointLocation` and `pointPosition`. The controller'
 
 ## Not tested
 
-- This repository's agent and the app's experimental setting on a real RC 2.
+- This repository's agent through DJI's service app. It has only run on the RC 2 with root.
 - The full 30-minute timer.
+- Not sending while a drone is connected. That has only been tested on a simulated RC 2.
 - Deleting an added mission in DJI Fly, and flying one.
 - Any other controller, system build or DJI Fly version.
 - Once, Waypoint disappeared from DJI Fly after it restarted with the drone on. It came back 3 seconds after the drone reconnected. We
@@ -244,6 +259,7 @@ mission IDs, `author`, `startPointLocation` and `pointPosition`. The controller'
 | Source | What it told us |
 | --- | --- |
 | [OpenKatmai](https://github.com/hazim5-stack/OpenKatmai) | The service app, the replacement `adbd`, and that Camera View ends it |
+| [rc331_helper](https://github.com/azwhikaru/rc331_helper) | That `ro.boot.dbg_cnt` can be set on the RC 2 |
 | [rc2-unlock-toolkit](https://github.com/456erddgr/rc2-unlock-toolkit) | Hosts both files. Says DJI turns the service app off at every start |
 | [DJI-RC2-Mini5Pro-Research](https://github.com/Sapphire-Rapids/DJI-RC2-Mini5Pro-Research) | Why DJI's `adbd` stops, the APK in DJI's firmware, and `/data/app` being cleared |
 | [Dronelink](https://support.dronelink.com/hc/en-us/articles/4410621290387-Onboard-DJI-Waypoint-Missions-Convert-and-Export-to-KMZ) | Replacing a placeholder's file, then restarting DJI Fly |
