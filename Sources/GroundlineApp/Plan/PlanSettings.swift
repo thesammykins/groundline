@@ -220,9 +220,9 @@ struct PlanSettings: View {
 
     @ViewBuilder private func results(_ plan: FlightPlan) -> some View {
         if let mission = editor.mission {
-            let flights = mission.flights, minutes = Int(flights.reduce(0) { $0 + $1.check.minutes }.rounded(.up))
+            let flights = mission.flights
             VStack(alignment: .leading, spacing: 1) {
-                Text(minutes < 100 ? "\(minutes) min" : "\(minutes / 60) h \(minutes % 60) min").font(.system(size: 20))
+                Text(duration(mission.minutes)).font(.system(size: 20))
                 Text(count(flights.count, "battery", "batteries")
                     + (mission.camera.capture == .video ? ", video" : ", " + count(flights.reduce(0) { $0 + ($1.photos ?? 0) }, "photo", "photos")))
                 Text("\(height(of: mission, plan)) above the ground")
@@ -237,6 +237,10 @@ struct PlanSettings: View {
             }
         } else if let trouble {
             Text(trouble.text).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+            if case .clearance(let clearance, let minutes, let batteries) = editor.fixes?.first?.kind {
+                Text("With \(metres(clearance)), it takes \(duration(minutes)) and \(count(batteries, "battery", "batteries")).")
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if editor.groundFailed { wide(Button { editor.loadGroundIfNeeded() } label: { filling("Try Again") }) }
             if let zone = editor.mission?.closedZone?.zone {
                 ways(outOf: zone)
@@ -373,6 +377,11 @@ struct PlanSettings: View {
             Text(value).monospacedDigit()
         }
         .lineLimit(1)
+    }
+
+    private func duration(_ minutes: Double) -> String {
+        let minutes = Int(minutes.rounded(.up))
+        return minutes < 100 ? "\(minutes) min" : "\(minutes / 60) h \(minutes % 60) min"
     }
 
     private func degrees(_ value: Double) -> String { "\(Int(value.rounded()))°".replacing("-", with: "−") }

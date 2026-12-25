@@ -15,6 +15,8 @@ public struct Mission: Sendable {
     public let lowestWayHome: Double
 
     public var isReady: Bool { flights.allSatisfy { $0.check.blocking.isEmpty } }
+    /// The flying time of all the flights together.
+    public var minutes: Double { flights.reduce(0) { $0 + $1.check.minutes } }
 
     /// The zone that stops this mission and leaves it the least room, on which flights, and whether they are all in it all the way.
     public var closedZone: (zone: Zone, limit: Double, isWhole: Bool, flights: [Int])? {
