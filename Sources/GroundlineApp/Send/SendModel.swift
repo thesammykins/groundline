@@ -9,7 +9,7 @@ final class SendModel {
     enum Phase: Equatable {
         case choosing
         case sending(Int, Controller.Step)
-        /// Access is being turned off, after DJI Fly restarts if it has to.
+        /// The controller is being left as it was found, after DJI Fly restarts if it has to.
         case finishing(isRestarting: Bool)
         /// `isCutOff` when the mission being replaced is now only in the backup.
         case failed(String, isCutOff: Bool)
@@ -323,10 +323,11 @@ final class SendModel {
                 changedList = changesList
                 let isRestarting = queue.contains { picks[$0] != .new }
                 phase = .finishing(isRestarting: isRestarting)
-                settled = .now + 12
-                // The flights are there by now. If this fails, access still ends by itself.
-                try? await link.finish(restarting: isRestarting)
-                access = .off(.ended, isDebuggingOn: true)
+                // The flights are there by now, so nothing is lost if this fails.
+                if (try? await link.finish(restarting: isRestarting)) != true {
+                    settled = .now + 12
+                    access = .off(.ended, isDebuggingOn: true)
+                }
                 if isRestarting { try? await Task.sleep(for: .seconds(3)) }
             }
             phase = .choosing

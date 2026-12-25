@@ -2,7 +2,7 @@ import CryptoKit
 import Foundation
 
 /// DJI Fly's own list of missions. DJI Fly shows only what is in it, so a new mission has to go in here as well as onto the
-/// controller. Works on an RC 2 with access turned on: see `ControllerSetup`.
+/// controller. Works on an RC 2 with access turned on: see docs/RC2-SETUP.md.
 ///
 /// No other app may open the list, so Android loads a small agent into DJI Fly, and that changes one row at a time.
 public final class MissionList {
@@ -38,10 +38,16 @@ public final class MissionList {
     private let shell: ADBSession
     private let agent: Data
     private var isPrepared = false
+    /// Whether sending ends access. The replacement `ControllerSetup` starts is the system user, and is only lent. DJI's own USB
+    /// debugging is root, and stays on until the controller restarts.
+    public let isLent: Bool
 
     /// Nil while access is off. `agent` is App/Agent/agent.so.
     public init?(_ transport: any BulkTransport, agent: Data) throws {
-        guard let shell = try ADBSession(transport), try shell.shell("id -u; getprop ro.product.device") == "1000\nrc331" else { return nil }
+        guard let shell = try ADBSession(transport) else { return nil }
+        let user = try shell.shell("id -u; getprop ro.product.device")
+        guard ["0\nrc331", "1000\nrc331"].contains(user) else { return nil }
+        isLent = user.hasPrefix("1000")
         self.shell = shell
         self.agent = agent
     }
@@ -60,13 +66,14 @@ public final class MissionList {
         guard try run(Self.insert(entry, at: date)) else { throw ControllerError.listChanged }
     }
 
-    /// Clears up and turns access off. The controller goes back to DJI's own USB debugging about a second later, which drops both
-    /// USB connections.
+    /// Clears up, and turns access off if it was lent. The controller then goes back to DJI's own USB debugging about a second later,
+    /// which drops both USB connections.
     ///
     /// DJI Fly reads its list each time it shows it. But a mission that was open keeps its old flight until DJI Fly restarts, and
     /// saving it there would write that back, so changing one needs `restarting`.
     public func finish(restarting: Bool) throws {
         try shell.shell("rm -rf \(Self.folder)" + (restarting ? "; am force-stop \(Self.app); \(Self.open)" : ""))
+        guard isLent else { return }
         try shell.shell("""
             setsid sh -c 'sleep 1; kill $(pidof adbd-r); echo ENDED > \(ControllerSetup.statusPath); setprop ctl.start adbd' </dev/null >/dev/null 2>&1 &
             """)

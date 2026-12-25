@@ -68,10 +68,12 @@ actor ControllerLink {
         }
     }
 
-    /// Turns access off, and restarts DJI Fly if a mission it had changed.
-    func finish(restarting: Bool) throws {
+    /// Restarts DJI Fly if a mission it had changed, and gives whether access is still on.
+    func finish(restarting: Bool) throws -> Bool {
         defer { (controller, list) = (nil, nil) }
-        try list?.finish(restarting: restarting)
+        guard let list else { return false }
+        try list.finish(restarting: restarting)
+        return !list.isLent
     }
 
     func close() { (controller, list) = (nil, nil) }

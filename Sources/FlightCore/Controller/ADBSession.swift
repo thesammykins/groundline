@@ -1,7 +1,6 @@
 import Foundation
 
-/// The part of Android's debugging protocol needed to run commands. Only for a controller that accepts them without a key,
-/// which DJI's own software never does.
+/// The part of Android's debugging protocol needed to run commands. Only for a controller that accepts them without a key.
 final class ADBSession {
     private enum Kind {
         static let connect: UInt32 = 0x4E58_4E43, askForKey: UInt32 = 0x4854_5541, open: UInt32 = 0x4E45_504F
@@ -26,7 +25,7 @@ final class ADBSession {
     /// Nil when the controller wants a key.
     init?(_ transport: any BulkTransport) throws {
         self.transport = transport
-        // DJI's own software never answers, and one that does takes milliseconds.
+        // DJI's own software never answers while it is locked, and one that does takes milliseconds.
         transport.patience = 3
         try send(Kind.connect, 0x0100_0001, UInt32(Self.mostData), Data("host::\0".utf8))
         while true {
