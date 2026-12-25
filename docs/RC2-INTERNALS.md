@@ -244,6 +244,6 @@ mission IDs, `author`, `startPointLocation` and `pointPosition`. The controller'
 | [Dronelink](https://support.dronelink.com/hc/en-us/articles/4410621290387-Onboard-DJI-Waypoint-Missions-Convert-and-Export-to-KMZ) | Replacing a placeholder's file, then restarting DJI Fly |
 | [DronePoint Sync](https://dronepoint.app/sync) | Also replaces placeholders, and can't add missions |
 | [Litchi forum](https://forum.flylitchi.com/t/issue-with-mission-export-on-new-hub/28021) and [Mavic Pilots](https://mavicpilots.com/threads/new-dji-air-deletes-saved-waypoint-flights.151817) | That DJI Fly keeps an index in a database |
-| [Ryan Sajdak](https://www.ryansajdak.com/mavic-3-waypoints) | The KMZ's name has to match its folder |
+| [Ryan Sajdak](https://www.ryansajdak.com/mavic-3-waypoints) | The KMZ's name has to match its folder. An older DJI Fly kept its list in shared storage, in `wayline_mission/mission_db` |
 | [DJI-KMZ-Injector](https://github.com/hdrpano/DJI-KMZ-Injector) | Adds missions on iOS, and replaces them on an RC 2 |
 | [droneroute](https://github.com/fcsonline/droneroute/tree/main/packages/cli) | Says DJI Fly finds a new folder by itself. Ours didn't |
