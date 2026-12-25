@@ -237,10 +237,7 @@ struct PlanSettings: View {
             }
         } else if let trouble {
             Text(trouble.text).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
-            if case .clearance(let clearance, let minutes, let batteries) = editor.fixes?.first?.kind {
-                Text("With \(metres(clearance)), it takes \(duration(minutes)) and \(count(batteries, "battery", "batteries")).")
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+            if let cost = editor.fixes?.first?.cost { Text(cost).fixedSize(horizontal: false, vertical: true) }
             if editor.groundFailed { wide(Button { editor.loadGroundIfNeeded() } label: { filling("Try Again") }) }
             if let zone = editor.mission?.closedZone?.zone {
                 ways(outOf: zone)
@@ -377,11 +374,6 @@ struct PlanSettings: View {
             Text(value).monospacedDigit()
         }
         .lineLimit(1)
-    }
-
-    private func duration(_ minutes: Double) -> String {
-        let minutes = Int(minutes.rounded(.up))
-        return minutes < 100 ? "\(minutes) min" : "\(minutes / 60) h \(minutes % 60) min"
     }
 
     private func degrees(_ value: Double) -> String { "\(Int(value.rounded()))°".replacing("-", with: "−") }

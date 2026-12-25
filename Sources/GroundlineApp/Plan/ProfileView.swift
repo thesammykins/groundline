@@ -201,3 +201,9 @@ struct ProfileView: View {
 
 /// Whole metres, the way every height in the app is written.
 func metres(_ value: Double) -> String { "\(Int(value.rounded())) m" }
+
+/// "67 min", or "2 h 4 min" from 100 minutes up.
+func duration(_ minutes: Double) -> String {
+    let minutes = Int(minutes.rounded(.up))
+    return minutes < 100 ? "\(minutes) min" : "\(minutes / 60) h \(minutes % 60) min"
+}

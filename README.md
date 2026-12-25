@@ -102,8 +102,8 @@ zones.
 
 The airport shapes follow Attachment C of CASA's RPAS Platform Operating Rules, 4.1. The 2 m and 10 m kept clear of the ceiling
 are kept clear of the 45 m and 90 m limits too. Over radar ground that leaves a Mini 35 m, which is too close to the usual 30 m
-clearance. The fix keeps as much clearance as fits, and at least 10 m on top of what the heights can be out. Flying that low can take
-twice as long or more, so the panel gives the new flying time and batteries above the button.
+clearance. The fix keeps as much clearance as fits, and at least 10 m on top of what the heights can be out. Flying lower can
+take twice as long or more, so the panel gives the new flying time and batteries above Stay Under and Lower Clearance.
 
 | Data | From | Asked for |
 | --- | --- | --- |

@@ -7,9 +7,9 @@ public struct Fix: Sendable, Equatable {
         case takeOff
         /// Fly around less of a tower that is too tall.
         case towerHeight
-        /// Fly lower, planned under this many metres.
-        case stayUnder(Double)
-        /// Fly lower than the clearance allowed, with this much instead. It can take much longer, so it says how long and how many batteries.
+        /// Fly lower, planned under this many metres. That can take much longer, so it says how long and how many batteries.
+        case stayUnder(Double, minutes: Double, batteries: Int)
+        /// Fly lower than the clearance allowed, with this much instead.
         case clearance(Double, minutes: Double, batteries: Int)
         /// Cut the area back to outside a zone.
         case keepOut(Zone.Kind)
@@ -28,7 +28,8 @@ extension Planner {
         if let closed = mission.closedZone {
             // Radar heights are far enough out that the pilot is told the lower limit to plan to.
             let told = elevation.source == .radar30m ? closed.limit - elevation.source.margin : closed.limit
-            let lower = closed.limit > 0 ? lowered(plan, under: closed.limit, over: elevation, avoiding: zones, mustFit: false).map { Fix(kind: .stayUnder(told), plan: $0.plan) }
+            let lower = closed.limit > 0 ? lowered(plan, under: closed.limit, over: elevation, avoiding: zones, mustFit: false)
+                .map { Fix(kind: .stayUnder(told, minutes: $0.mission.minutes, batteries: $0.mission.flights.count), plan: $0.plan) }
                 ?? loweredWithLessClearance(plan, under: closed.limit, over: elevation, avoiding: zones, mustFit: false) : nil
             return [lower, cutBack(plan, mission, over: elevation, avoiding: zones)].compactMap(\.self)
         }
@@ -40,7 +41,8 @@ extension Planner {
             guard way.zone != nil else { return [moved].compactMap(\.self) }
             // Moving take-off changes nothing else, but if it isn't enough, flying lower may be.
             if let moved, let after = try? Planner.mission(for: moved.plan, over: elevation, avoiding: zones), after.wayHome?.isOver == false { return [moved] }
-            let lower = lowered(plan, under: way.limit, over: elevation, avoiding: zones, mustFit: true).map { Fix(kind: .stayUnder(way.limit), plan: $0.plan) }
+            let lower = lowered(plan, under: way.limit, over: elevation, avoiding: zones, mustFit: true)
+                .map { Fix(kind: .stayUnder(way.limit, minutes: $0.mission.minutes, batteries: $0.mission.flights.count), plan: $0.plan) }
                 ?? loweredWithLessClearance(plan, under: way.limit, over: elevation, avoiding: zones, mustFit: true)
             return [lower ?? moved].compactMap(\.self)
         }
