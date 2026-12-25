@@ -21,27 +21,18 @@ public final class Controller {
 
     private let session: MTPSession
     private let backups: URL
-    private var storage: UInt32 = 0
-    private var waypointFolder: UInt32 = 0
+    private let storage: UInt32
+    private let waypointFolder: UInt32
 
     /// `backups` receives every file before it is replaced.
     public init(_ transport: any MTPTransport, backups: URL) throws {
         self.backups = backups
         session = try MTPSession(transport)
-        for storage in try session.storages() {
-            var parent: UInt32? = MTPSession.root
-            for name in Self.folder {
-                guard let here = parent else { break }
-                parent = try session.children(of: here, in: storage).first { $0.isFolder && $0.name == name }?.handle
-            }
-            if let parent {
-                self.storage = storage
-                waypointFolder = parent
-                return
-            }
+        guard let found = try session.folder(Self.folder) else {
+            session.close()
+            throw ControllerError.noMissions
         }
-        session.close()
-        throw ControllerError.noMissions
+        (storage, waypointFolder) = found
     }
 
     deinit { session.close() }
@@ -154,6 +145,9 @@ public enum ControllerError: Error, Equatable, LocalizedError {
     case slotGone
     case notVerified
     case slotLeftEmpty(backup: URL)
+    case downloadMissing(String)
+    case noDownloadFolder
+    case copyDamaged(String)
     case refused(UInt16)
     case unexpectedReply
 
@@ -167,6 +161,9 @@ public enum ControllerError: Error, Equatable, LocalizedError {
         case .slotGone: "That mission is no longer on the controller."
         case .notVerified: "The controller did not store the flight correctly. The mission it replaced is back in place."
         case .slotLeftEmpty(let backup): "The transfer failed and the old mission could not be put back. It is saved at \(backup.path(percentEncoded: false))."
+        case .downloadMissing(let name): "\(name) isn’t in that folder, or isn’t the exact file Groundline expects."
+        case .noDownloadFolder: "The controller has no Download folder in its own storage."
+        case .copyDamaged(let name): "\(name) did not copy correctly. Try again."
         case .refused(let code): "The controller refused the request (\(String(code, radix: 16)))."
         case .unexpectedReply: "The controller sent something unexpected. Unplug it and try again."
         }

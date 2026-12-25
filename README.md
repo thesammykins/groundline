@@ -22,6 +22,7 @@ App/build.sh                                     # builds App/build/Groundline.a
 swift run groundline plan site.json flights/     # one KMZ per battery
 swift run groundline controller                  # list the missions on a plugged-in DJI RC; changes nothing
 swift run groundline send site.json 1 <mission>  # replace a mission with flight 1
+swift run groundline setup ~/Downloads           # copy what docs/RC2-SETUP.md needs to an RC 2
 ```
 
 ## What is easy to get wrong

@@ -64,6 +64,19 @@ final class MTPSession {
         }
     }
 
+    /// The first storage that has this folder, and the folder.
+    func folder(_ path: [String]) throws -> (storage: UInt32, handle: UInt32)? {
+        for storage in try storages() {
+            var parent: UInt32? = Self.root
+            for name in path {
+                guard let here = parent else { break }
+                parent = try children(of: here, in: storage).first { $0.isFolder && $0.name == name }?.handle
+            }
+            if let parent { return (storage, parent) }
+        }
+        return nil
+    }
+
     func read(_ object: Object) throws -> Data { try run(.object, [object.handle]) }
 
     func delete(_ object: Object) throws { try run(.delete, [object.handle, 0]) }
