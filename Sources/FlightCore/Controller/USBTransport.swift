@@ -81,23 +81,26 @@ public final class USBTransport: MTPTransport {
         throw ControllerError.busy
     }
 
+    /// An RC 2 can also show up with Google's vendor ID and no file transfer. It still calls itself DJI.
     public static var isControllerPluggedIn: Bool {
-        let service = IOServiceGetMatchingService(kIOMainPortDefault, matching("IOUSBHostDevice"))
-        defer { if service != 0 { IOObjectRelease(service) } }
-        return service != 0
+        [["idVendor": dji], [kUSBHostDevicePropertyVendorString: "DJI"]].contains { (properties: [String: Any]) in
+            let service = IOServiceGetMatchingService(kIOMainPortDefault, matching("IOUSBHostDevice", properties))
+            defer { if service != 0 { IOObjectRelease(service) } }
+            return service != 0
+        }
     }
 
-    /// USB matching finds nothing from a vendor ID alone, so this compares the property instead.
-    private static func matching(_ kind: String) -> CFDictionary {
+    /// USB matching finds nothing from a vendor ID alone, so this compares the properties instead.
+    private static func matching(_ kind: String, _ properties: [String: Any]) -> CFDictionary {
         let match = IOServiceMatching(kind)! as NSMutableDictionary
-        match[kIOPropertyMatchKey] = ["idVendor": dji]
+        match[kIOPropertyMatchKey] = properties
         return match
     }
 
     /// Android marks the interface as a still-image device, or names it "MTP".
     private static func fileTransferInterface() -> io_service_t? {
         var iterator: io_iterator_t = 0
-        guard IOServiceGetMatchingServices(kIOMainPortDefault, matching("IOUSBHostInterface"), &iterator) == KERN_SUCCESS else { return nil }
+        guard IOServiceGetMatchingServices(kIOMainPortDefault, matching("IOUSBHostInterface", ["idVendor": dji]), &iterator) == KERN_SUCCESS else { return nil }
         defer { IOObjectRelease(iterator) }
         while case let service = IOIteratorNext(iterator), service != 0 {
             func property(_ key: String) -> Any? {
