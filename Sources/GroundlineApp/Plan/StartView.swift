@@ -69,6 +69,8 @@ private struct PlaceSearch: View {
     }
 
     var body: some View {
+        // Read once. SwiftUI can draw a row again after the list has got shorter, before it takes the row away.
+        let rows = rows
         VStack(spacing: 8) {
             TextField("Where are you flying?", text: $text)
                 .textFieldStyle(.plain)
