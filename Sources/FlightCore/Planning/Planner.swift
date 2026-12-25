@@ -63,7 +63,7 @@ public enum Planner {
             flight.waypoints.count <= FlightCheck.waypointLimit && flight.check.minutes <= aircraft.plannedMinutes
         }
 
-        // Fill each battery with whole lines, so flights join along a line's side overlap.
+        // Fill each flight with whole lines, so flights join along a line's side overlap.
         var flights: [Flight] = []
         var start = 0
         while start < chunks.count {
@@ -95,8 +95,28 @@ public enum Planner {
             entered.formUnion(held.zones)
         }
         let home = check.waysHome(of: flights, over: elevation, under: plan.limits.ceiling)
-        return Mission(flights: flights, elevation: elevation.source, camera: Self.settings(plan, camera, chunks), survey: survey, zones: entered,
+        return Mission(flights: flights, batteries: share(flights, lasting: aircraft.plannedMinutes), elevation: elevation.source,
+                       camera: Self.settings(plan, camera, chunks), survey: survey, zones: entered,
                        wayHome: home.worst, lowestWayHome: home.lowest)
+    }
+
+    /// Between two flights on one battery, in minutes. The drone waits on the ground, switched on, while the pilot opens the next mission.
+    private static let turnaround = 1.0
+
+    /// Puts flights on the same battery while they fit, keeping their order.
+    private static func share(_ flights: [Flight], lasting planned: Double) -> [Range<Int>] {
+        var batteries: [Range<Int>] = [], used = 0.0
+        for (index, flight) in flights.enumerated() {
+            let longer = used + turnaround + flight.check.minutes
+            if let last = batteries.last, longer <= planned {
+                batteries[batteries.count - 1] = last.lowerBound..<index + 1
+                used = longer
+            } else {
+                batteries.append(index..<index + 1)
+                used = flight.check.minutes
+            }
+        }
+        return batteries
     }
 
     /// What a line keeps when the timer takes its photos: both ends, and where a road bends.

@@ -29,7 +29,7 @@ extension Planner {
             // Radar heights are far enough out that the pilot is told the lower limit to plan to.
             let told = elevation.source == .radar30m ? closed.limit - elevation.source.margin : closed.limit
             let lower = closed.limit > 0 ? lowered(plan, under: closed.limit, over: elevation, avoiding: zones, mustFit: false)
-                .map { Fix(kind: .stayUnder(told, minutes: $0.mission.minutes, batteries: $0.mission.flights.count), plan: $0.plan) }
+                .map { Fix(kind: .stayUnder(told, minutes: $0.mission.minutes, batteries: $0.mission.batteries.count), plan: $0.plan) }
                 ?? loweredWithLessClearance(plan, under: closed.limit, over: elevation, avoiding: zones, mustFit: false) : nil
             return [lower, cutBack(plan, mission, over: elevation, avoiding: zones)].compactMap(\.self)
         }
@@ -42,7 +42,7 @@ extension Planner {
             // Moving take-off changes nothing else, but if it isn't enough, flying lower may be.
             if let moved, let after = try? Planner.mission(for: moved.plan, over: elevation, avoiding: zones), after.wayHome?.isOver == false { return [moved] }
             let lower = lowered(plan, under: way.limit, over: elevation, avoiding: zones, mustFit: true)
-                .map { Fix(kind: .stayUnder(way.limit, minutes: $0.mission.minutes, batteries: $0.mission.flights.count), plan: $0.plan) }
+                .map { Fix(kind: .stayUnder(way.limit, minutes: $0.mission.minutes, batteries: $0.mission.batteries.count), plan: $0.plan) }
                 ?? loweredWithLessClearance(plan, under: way.limit, over: elevation, avoiding: zones, mustFit: true)
             return [lower ?? moved].compactMap(\.self)
         }
@@ -206,7 +206,7 @@ extension Planner {
         for clearance in stride(from: (plan.limits.clearance / 5).rounded(.up) * 5 - 5, through: elevation.source.margin + 10, by: -5) {
             plan.limits.clearance = clearance
             if let lower = lowered(plan, under: limit, over: elevation, avoiding: zones, mustFit: mustFit) {
-                return Fix(kind: .clearance(clearance, minutes: lower.mission.minutes, batteries: lower.mission.flights.count), plan: lower.plan)
+                return Fix(kind: .clearance(clearance, minutes: lower.mission.minutes, batteries: lower.mission.batteries.count), plan: lower.plan)
             }
         }
         return nil

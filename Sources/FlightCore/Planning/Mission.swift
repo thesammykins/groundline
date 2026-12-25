@@ -3,6 +3,8 @@ import Foundation
 /// A plan worked out over real ground, ready to check and write.
 public struct Mission: Sendable {
     public let flights: [Flight]
+    /// Which flights each battery flies, in order. Flights often end at the most waypoints one can have, long before the battery does.
+    public let batteries: [Range<Int>]
     public let elevation: ElevationSource
     public let camera: CameraSettings
     /// Nil for routes other than surveys.
@@ -59,7 +61,7 @@ public struct CameraSettings: Sendable {
     public let shutter: Int?
 }
 
-/// One battery: takes off, flies, comes back over the take-off point and lands.
+/// One mission in DJI Fly: takes off, flies, comes back over the take-off point and lands.
 public struct Flight: Sendable {
     public let waypoints: [Waypoint]
     public internal(set) var check: FlightCheck

@@ -33,7 +33,7 @@ do {
     switch arguments.first {
     case "plan" where arguments.count >= 2:
         let (plan, mission, zones) = try await load(arguments[1])
-        print("\(plan.name): \(mission.flights.count) flight\(mission.flights.count == 1 ? "" : "s"), ground from \(mission.elevation)")
+        print("\(plan.name): \(mission.flights.count) flight\(mission.flights.count == 1 ? "" : "s") on \(mission.batteries.count) batter\(mission.batteries.count == 1 ? "y" : "ies"), ground from \(mission.elevation)")
         if let survey = mission.survey {
             print((survey.bearing.map { String(format: "lines on %.0f°, ", $0) } ?? "")
                 + String(format: "%.1f cm per pixel, a photo covers %.0f × %.0f m, %.1f m/s", survey.pixel * 100,
@@ -56,7 +56,7 @@ do {
             let c = flight.check
             let turns = flight.timed.count { $0.isInTurn }
             print("""
-                flight \(index + 1): \(flight.waypoints.count) points, \(flight.photos.map { "\($0) photos" } ?? "video")\(turns > 0 ? " (\(turns) in turns)" : "")\(flight.photosOnCross > 0 ? " (\(flight.photosOnCross) tilted)" : ""), \(m(c.distance)), \(Int(c.minutes.rounded(.up))) min
+                flight \(index + 1), battery \(mission.batteries.firstIndex { $0.contains(index) }! + 1): \(flight.waypoints.count) points, \(flight.photos.map { "\($0) photos" } ?? "video")\(turns > 0 ? " (\(turns) in turns)" : "")\(flight.photosOnCross > 0 ? " (\(flight.photosOnCross) tilted)" : ""), \(m(c.distance)), \(Int(c.minutes.rounded(.up))) min
                   above ground \(m(c.lowestAboveGround)) to \(m(c.highestAboveGround)), above take-off up to \(m(c.highestAboveTakeOff))
                   set in DJI Fly: max altitude \(m(max(c.highestAboveTakeOff, c.returnHeight) + 10)), return height \(m(c.returnHeight)) (up to \(m(c.returnAboveGround)) above ground)
                 """)
