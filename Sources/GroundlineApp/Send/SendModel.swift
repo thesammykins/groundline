@@ -54,6 +54,8 @@ final class SendModel {
             if isNow != isPluggedIn {
                 isPluggedIn = isNow
                 (slots, trouble, needsReading) = (nil, nil, true)
+                // A session doesn't outlive the cable, so the next read has to start a new one.
+                if !isNow { await link.close() }
             }
             if isPluggedIn, needsReading, !isSending { await read() }
             try? await Task.sleep(for: .seconds(1))
