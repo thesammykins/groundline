@@ -30,6 +30,10 @@ swift run groundline send site.json 1 <mission>  # replace a mission with flight
   out from the ground at that waypoint and the ground at take-off, so the drone must take off from the planned spot.
 - **Every flight starts and ends above take-off.** DJI Fly climbs straight up to the first waypoint's height. If that
   waypoint is up a hill, the climb alone can break the ceiling.
+- **A waypoint's speed lasts until the next waypoint.** The last photo's slow speed would last all the way home, so a point 2 m past it
+  speeds the drone up to 10 m/s.
+- **DJI Fly can't resume a mission where it stopped.** Each battery is a mission of its own that starts and ends at take-off. After
+  landing early, the pilot can set Start Point in DJI Fly to a later waypoint.
 - **Return to Home flies a straight line**, not the route. `Mission.wayHome` is the line that goes furthest over the ceiling, or over
   the 45 m or 90 m of a zone it crosses. That warns, and doesn't stop the flight.
 - **`Planner.fixes` only offers what it has planned again.** It moves take-off, flies less of a tower that is too

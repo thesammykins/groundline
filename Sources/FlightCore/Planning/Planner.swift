@@ -222,12 +222,20 @@ struct Site {
             return [Station(point: station.point + away * Self.beside, aboveGround: heights.lowerBound, tilt: station.tilt,
                             facing: station.facing, stops: true, speed: Self.transitSpeed)]
         }
+        /// A waypoint's speed is for the way to the next one, so the last photo's would last all the way home. Speed up just past it.
+        func leaving(_ station: Station) -> [Station] {
+            let trip = station.point.length
+            guard station.speed < Self.transitSpeed, trip > Self.beside * 2 else { return [] }
+            return [Station(point: station.point * (1 - Self.beside / trip), aboveGround: station.aboveGround, tilt: station.tilt,
+                            facing: .path, stops: false, speed: Self.transitSpeed)]
+        }
         var route = [above(first)] + beside(first)
         // Settle the camera before the first photo: a tilt and a photo at one waypoint blur
         // together in DJI Fly and the photo comes out at the wrong angle.
         let isAlreadyThere = first.point.length <= 5 && first.action == nil && first.pass == nil
         route += stations.dropFirst(isAlreadyThere ? 1 : 0)
-        route += beside(last)
+        let rising = beside(last)
+        route += rising.isEmpty ? leaving(last) : rising
         route.append(above(last))
         return route
     }
