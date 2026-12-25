@@ -156,8 +156,8 @@ public struct MissionFile: Sendable {
             case .place(let place, let height):
                 ("towardPOI", 0.0, String(format: "%.6f,%.6f,%.6f", place.latitude, place.longitude, height))
             }
-            let turn = waypoint.stops || index == 0 || index == waypoints.count - 1
-                ? "toPointAndStopWithContinuityCurvature" : "toPointAndPassWithContinuityCurvature"
+            let stops = waypoint.stops || index == 0 || index == waypoints.count - 1
+            let turn = stops ? "toPointAndStopWithContinuityCurvature" : "toPointAndPassWithContinuityCurvature"
             return """
                       <Placemark>
                         <Point>
@@ -172,7 +172,7 @@ public struct MissionFile: Sendable {
                           <wpml:waypointHeadingMode>\(mode)</wpml:waypointHeadingMode>
                           <wpml:waypointHeadingAngle>\(number(angle))</wpml:waypointHeadingAngle>
                           <wpml:waypointPoiPoint>\(target)</wpml:waypointPoiPoint>
-                          <wpml:waypointHeadingAngleEnable>1</wpml:waypointHeadingAngleEnable>
+                          <wpml:waypointHeadingAngleEnable>\(stops ? 1 : 0)</wpml:waypointHeadingAngleEnable>
                           <wpml:waypointHeadingPathMode>followBadArc</wpml:waypointHeadingPathMode>
                           <wpml:waypointHeadingPoiIndex>0</wpml:waypointHeadingPoiIndex>
                         </wpml:waypointHeadingParam>

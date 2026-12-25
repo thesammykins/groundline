@@ -44,6 +44,8 @@ swift run groundline send site.json 1 <mission>  # replace a mission with flight
   that is at least 15% lower, and the warning stays.
 - **DJI Fly does not write the format DJI documents.** It uses the `uav.com` namespace, one photo per waypoint and
   `parallel` action groups. A camera tilt and a photo at the same waypoint give a photo at the wrong angle.
+- **`waypointHeadingAngleEnable` is 1 where the drone stops and 0 where it flies through**, whatever the heading mode. DJI doesn't
+  document it. All 103 waypoints in four files DJI Fly wrote follow that, one of them on a real RC 2.
 - **DJI Fly has no import.** It only lists missions it made, so `Controller` replaces the file of one of those, after backing
   it up, and copies the drone's model code from it.
 - **DJI Fly keeps the camera out of the mission.** Lens, photo or video mode, photo size, shutter and white balance are all set
@@ -58,8 +60,8 @@ swift run groundline send site.json 1 <mission>  # replace a mission with flight
 - **Rings and rows go below the clearance setting**, down to 5 m above LiDAR ground or 15 m above radar ground, because they
   have to see under the eaves. `Mission.lowFlying` warns, since the ground data has no trees, buildings or wires. The trips there
   and back, and Return Height, keep the clearance and also clear the subject: see `FlightPlan.tripLimits`.
-- **A facade holds one compass heading along each row** (`smoothTransition`). None of the DJI Fly missions its files were checked
-  against uses that mode, so fly a short facade before relying on it.
+- **A facade holds one compass heading along each row** (`smoothTransition`). The files match a DJI Fly mission that uses that mode,
+  but no facade has been flown yet, so fly a short one before relying on it.
 - **DJI Fly may refuse two waypoints in the same place.** On a low wall or a steep slope one pass can start exactly where the last
   one ended, so it starts 1 m higher.
 - **Flights stop at 150 waypoints.** DJI Fly holds 200, but pilots report the RC 2 freezing on missions of 100 to 200.
