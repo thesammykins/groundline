@@ -1,23 +1,40 @@
-#if canImport(IOUSBHost)
 import Foundation
+
+/// Bytes to and from a device's bulk endpoints.
+public protocol BulkTransport: AnyObject {
+    func write(_ data: Data) throws
+    /// One bulk transfer. It ends at a short packet, and is empty for a zero-length one. `count` has to be a multiple of
+    /// `maxPacketSize`.
+    func read(upTo count: Int) throws -> Data
+    var maxPacketSize: Int { get }
+}
+
+/// What a DJI RC shares over USB.
+public enum USBPurpose: Sendable { case files, debugging }
+
+#if canImport(IOUSBHost)
 import IOKit
 import IOUSBHost
 
-/// A DJI RC's file-transfer interface over USB. Needs no driver and no helper app.
-public final class USBTransport: MTPTransport {
+/// One of a DJI RC's USB interfaces. Needs no driver and no helper app.
+public final class USBTransport: BulkTransport {
     private static let dji = 0x2CA3
 
     private let interface: IOUSBHostInterface
     private let input: IOUSBHostPipe
     private let output: IOUSBHostPipe
     public let maxPacketSize: Int
+    /// In seconds. A command can take half a minute to print anything while DJI Fly starts.
+    private let patience: Double
 
     /// Opens the DJI controller that is plugged in.
-    public init() throws {
+    public init(_ purpose: USBPurpose) throws {
         guard Self.isControllerPluggedIn else { throw ControllerError.notConnected }
-        guard let service = Self.fileTransferInterface() else { throw ControllerError.notSharingFiles }
+        patience = purpose == .files ? 20 : 60
+        let missing = purpose == .files ? ControllerError.notSharingFiles : .noAccess
+        guard let service = Self.interface(for: purpose) else { throw missing }
         defer { IOObjectRelease(service) }
-        interface = try Self.open(service)
+        interface = try Self.open(service, for: purpose)
 
         let configuration = interface.configurationDescriptor, descriptor = interface.interfaceDescriptor
         var addresses: (input: Int, output: Int) = (0, 0), packet = 512
@@ -31,7 +48,7 @@ public final class USBTransport: MTPTransport {
             endpoint = IOUSBGetNextEndpointDescriptor(
                 configuration, descriptor, UnsafeRawPointer(current).assumingMemoryBound(to: IOUSBDescriptorHeader.self))
         }
-        guard addresses.input != 0, addresses.output != 0 else { throw ControllerError.notSharingFiles }
+        guard addresses.input != 0, addresses.output != 0 else { throw missing }
         input = try interface.copyPipe(withAddress: addresses.input)
         output = try interface.copyPipe(withAddress: addresses.output)
         maxPacketSize = packet
@@ -43,8 +60,8 @@ public final class USBTransport: MTPTransport {
         try request(output, NSMutableData(data: data))
     }
 
-    public func read() throws -> Data {
-        let buffer = NSMutableData(length: 512 * 1024)!
+    public func read(upTo limit: Int) throws -> Data {
+        let buffer = NSMutableData(length: limit)!
         let count = try request(input, buffer)
         return Data(referencing: buffer).prefix(count)
     }
@@ -53,7 +70,7 @@ public final class USBTransport: MTPTransport {
     private func request(_ pipe: IOUSBHostPipe, _ data: NSMutableData) throws -> Int {
         var count = 0
         do {
-            try pipe.__sendIORequest(with: data, bytesTransferred: &count, completionTimeout: 20)
+            try pipe.__sendIORequest(with: data, bytesTransferred: &count, completionTimeout: patience)
         } catch let error as NSError {
             let gone = [kIOReturnNotResponding, kIOReturnNoDevice, kIOReturnAborted, kIOReturnNotAttached]
             throw gone.contains(IOReturn(truncatingIfNeeded: error.code)) ? ControllerError.unplugged : error
@@ -63,11 +80,13 @@ public final class USBTransport: MTPTransport {
 
     /// macOS hands file-transfer interfaces to its own camera helper as soon as they appear.
     /// It restarts by itself, so stopping it leaves nothing broken.
-    private static func open(_ service: io_service_t) throws -> IOUSBHostInterface {
+    private static func open(_ service: io_service_t, for purpose: USBPurpose) throws -> IOUSBHostInterface {
         for attempt in 0..<5 {
             if let interface = try? IOUSBHostInterface(__ioService: service, options: [], queue: nil, interestHandler: nil) {
                 return interface
             }
+            // Android's own tools hold on to the debugging interface. Those belong to the pilot, so they are left alone.
+            if purpose == .debugging { throw ControllerError.debuggingBusy }
             if attempt < 4 {
                 let stop = Process()
                 stop.executableURL = URL(filePath: "/usr/bin/killall")
@@ -97,18 +116,25 @@ public final class USBTransport: MTPTransport {
         return match
     }
 
-    /// Android marks the interface as a still-image device, or names it "MTP".
-    private static func fileTransferInterface() -> io_service_t? {
+    /// Android marks file transfer as a still-image device, or names it "MTP". Debugging has a class of its own.
+    private static func interface(for purpose: USBPurpose) -> io_service_t? {
         var iterator: io_iterator_t = 0
-        guard IOServiceGetMatchingServices(kIOMainPortDefault, matching("IOUSBHostInterface", ["idVendor": dji]), &iterator) == KERN_SUCCESS else { return nil }
+        guard IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching("IOUSBHostInterface"), &iterator) == KERN_SUCCESS else { return nil }
         defer { IOObjectRelease(iterator) }
         while case let service = IOIteratorNext(iterator), service != 0 {
             func property(_ key: String) -> Any? {
                 IORegistryEntryCreateCFProperty(service, key as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue()
             }
-            let isStillImage = property("bInterfaceClass") as? Int == 6 && property("bInterfaceSubClass") as? Int == 1
+            let vendor = IORegistryEntrySearchCFProperty(service, kIOServicePlane, kUSBHostDevicePropertyVendorString as CFString,
+                                                         kCFAllocatorDefault, IOOptionBits(kIORegistryIterateRecursively | kIORegistryIterateParents))
+            let kind = ["bInterfaceClass", "bInterfaceSubClass", "bInterfaceProtocol"].map { property($0) as? Int }
             let name = property("USB Interface Name") as? String ?? property("kUSBString") as? String
-            if isStillImage || name == "MTP" { return service }
+            if property("idVendor") as? Int == dji || vendor as? String == "DJI" {
+                switch purpose {
+                case .files: if kind.prefix(2) == [6, 1] || name == "MTP" { return service }
+                case .debugging: if kind == [0xFF, 0x42, 1] { return service }
+                }
+            }
             IOObjectRelease(service)
         }
         return nil

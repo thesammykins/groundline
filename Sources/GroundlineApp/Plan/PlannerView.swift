@@ -62,7 +62,12 @@ struct PlannerView: View {
             }
         }
         .sheet(isPresented: $isSending) {
-            if let mission = editor.mission, let plan = editor.plan { SendView(mission: mission, plan: plan, zones: editor.zones.filter { mission.zones.contains($0.id) }) }
+            if let mission = editor.mission, let plan = editor.plan {
+                SendView(mission: mission, plan: plan, zones: editor.zones.filter { mission.zones.contains($0.id) }, sent: document.site.sent) {
+                    document.site.sent = $0
+                    saveSite()
+                }
+            }
         }
         .onAppear {
             editor.onCommit = { plan in
@@ -106,7 +111,7 @@ struct PlannerView: View {
         document.windowControllers.forEach { $0.synchronizeWindowTitleWithDocumentName() }
     }
 
-    /// Has the document saved again for heights or zones that came after its plan, without a step to undo.
+    /// Has the document saved again for heights, zones or missions that came after its plan, without a step to undo.
     private func saveSite() {
         guard let document = NSDocumentController.shared.documents.first(where: { $0.undoManager === undoManager }) else { return }
         // A locked plan that was only opened should not ask about changes nobody made.

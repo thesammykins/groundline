@@ -6,8 +6,8 @@ let usage = """
     groundline controller                    List the missions on a plugged-in DJI RC
     groundline send <plan.json> <flight> <mission-id>
                                              Replace a mission on the controller with a flight
-    groundline setup <folder>                Copy the two downloads in docs/RC2-SETUP.md to an RC 2
-    groundline setup                         Say whether the RC 2 is ready for new missions
+    groundline setup <folder>                Experimental: copy the two downloads in docs/RC2-SETUP.md to an RC 2
+    groundline setup                         Experimental: say whether the RC 2 is ready for new missions
     """
 
 let support = URL.applicationSupportDirectory.appending(path: "Groundline")
@@ -25,7 +25,7 @@ func load(_ path: String) async throws -> (FlightPlan, Mission, ZoneMap?) {
 }
 
 func controller() throws -> Controller {
-    try Controller(USBTransport(), backups: support.appending(path: "Backups"))
+    try Controller(USBTransport(.files), backups: support.appending(path: "Backups"))
 }
 
 func m(_ value: Double) -> String { "\(Int(value.rounded())) m" }
@@ -79,22 +79,23 @@ do {
             throw PlanError.invalid("There is no flight \(arguments[2])")
         }
         let backup = try controller().replace(arguments[3], with: mission.flights[number - 1])
-        print("Sent and checked. The mission it replaced is at \(backup.path(percentEncoded: false))")
+        print("Sent and checked. Close DJI Fly on the controller and open it again, or it may still show the old flight. The mission it replaced is at \(backup.path(percentEncoded: false))")
     case "setup" where arguments.count == 2:
         let folder = URL(filePath: arguments[1])
-        let found = try ControllerSetup.find(in: folder)
+        let found = try ControllerSetup.find(in: [folder])
         for download in ControllerSetup.downloads where found[download.name] == nil {
             print("Not in that folder: \(download.name), from \(download.address)")
         }
         guard found.count == ControllerSetup.downloads.count else { exit(1) }
-        try ControllerSetup.copy(found, over: USBTransport())
+        try ControllerSetup.copy(found, over: USBTransport(.files))
         print("Copied to Download on the controller. Next, install \(ControllerSetup.downloads[0].name) there and send:\n\n    \(ControllerSetup.command)\n")
     case "setup" where arguments.count == 1:
-        switch try ControllerSetup.status(over: USBTransport()) {
-        case .notRun: print("Not set up yet. Copy the downloads with groundline setup <folder>, then send this on the controller: \(ControllerSetup.command)")
+        switch try ControllerSetup.status(over: USBTransport(.files)) {
+        case .notCopied: print("Not set up yet. Copy the downloads with groundline setup <folder>.")
+        case .notRun: print("The files are on the controller. Install \(ControllerSetup.downloads[0].name) there, then send this in it: \(ControllerSetup.command)")
         case .starting: print("Starting. Check again in a few seconds.")
-        case .ready(let since): print("The controller said it was ready at \(since.formatted(date: .omitted, time: .shortened)). That lasts 30 minutes, or until it restarts or Camera View opens.")
-        case .ended: print("The 30 minutes are up. Send this on the controller again: \(ControllerSetup.command)")
+        case .ready(let since): print("The controller said it was ready at \(since.formatted(date: .omitted, time: .shortened)). That lasts 30 minutes, or until it restarts.")
+        case .ended: print("Access is off. To turn it on, send this on the controller: \(ControllerSetup.command)")
         case .failed(let reason): print(reason)
         }
     default:

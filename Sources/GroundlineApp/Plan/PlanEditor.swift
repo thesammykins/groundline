@@ -72,7 +72,7 @@ final class PlanEditor {
     @ObservationIgnored var onCommit: (FlightPlan) -> Void = { _ in }
     /// Called when new ground heights or zones are in `saved`.
     @ObservationIgnored var onSite: () -> Void = {}
-    @ObservationIgnored private var saved = SavedSite(ground: nil, zones: nil)
+    @ObservationIgnored private var saved = SavedSite(ground: nil, zones: nil, sent: nil)
     @ObservationIgnored private static let airspace = AirspaceStore(file: .applicationSupportDirectory.appending(path: "Groundline/Airspace.json"))
     @ObservationIgnored private var zoning: Task<Void, Never>?
     /// Whether the zones came from this Mac's newest map, not just from the plan's file.

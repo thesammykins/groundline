@@ -2,8 +2,8 @@ import Foundation
 
 /// The missions DJI Fly has saved on a plugged-in DJI RC.
 ///
-/// DJI Fly has no import. It lists only missions it made itself, so a flight goes in by
-/// replacing the file of one of those.
+/// DJI Fly has no import, and shows only the missions in its own list. A flight goes in by replacing the file of one of
+/// those, or by adding a mission and putting that in the list too: see `MissionList`.
 public final class Controller {
     public struct Slot: Sendable, Identifiable {
         /// DJI Fly's own name for the mission's folder and file.
@@ -15,17 +15,17 @@ public final class Controller {
         public let isUnfinished: Bool
     }
 
-    public enum Step: Sendable { case backingUp, copying, checking }
+    public enum Step: Sendable { case backingUp, copying, checking, listing }
 
-    private static let folder = ["Android", "data", "dji.go.v5", "files", "waypoint"]
+    static let folder = ["Android", "data", "dji.go.v5", "files", "waypoint"], pictures = "map_preview"
 
-    private let session: MTPSession
+    let session: MTPSession
     private let backups: URL
     private let storage: UInt32
     private let waypointFolder: UInt32
 
     /// `backups` receives every file before it is replaced.
-    public init(_ transport: any MTPTransport, backups: URL) throws {
+    public init(_ transport: any BulkTransport, backups: URL) throws {
         self.backups = backups
         session = try MTPSession(transport)
         guard let found = try session.folder(Self.folder) else {
@@ -39,7 +39,7 @@ public final class Controller {
 
     /// Saved missions, newest first, after any that a transfer was cut off in.
     public func slots() throws -> [Slot] {
-        try session.children(of: waypointFolder, in: storage).filter { $0.isFolder && UUID(uuidString: $0.name) != nil }
+        try missions().filter { !isUnlisted($0.name) }
             .compactMap { folder in
                 guard let saved = try saved(in: folder) else { return nil }
                 return Slot(id: folder.name, saved: saved.file?.modified, waypoints: saved.mission.waypointCount,
@@ -82,6 +82,48 @@ public final class Controller {
         try? FileManager.default.removeItem(at: note)
         return backup
     }
+
+    /// Copies a flight in as a mission of its own. DJI Fly doesn't show it until it is in `MissionList`, so then call
+    /// `markListed`, or `remove` when that failed.
+    public func add(_ flight: Flight, as id: Slot.ID, onStep: (Step) -> Void = { _ in }) throws {
+        // Addressed to the same drone as the newest mission DJI Fly made here.
+        guard let drone = try slots().first?.drone else { throw ControllerError.noMissions }
+        let mission = try MissionFile(flight, for: drone)
+        // Left behind when a cable was pulled, and nothing DJI Fly knows about.
+        for folder in try missions() where isUnlisted(folder.name) { try remove(folder.name) }
+
+        try FileManager.default.createDirectory(at: backups, withIntermediateDirectories: true)
+        try Data().write(to: unlistedNote(id))
+        onStep(.copying)
+        try session.put(mission.data, named: "\(id).kmz", in: session.folder(named: id, in: waypointFolder, storage), storage)
+    }
+
+    /// The picture DJI Fly shows beside a mission, as a JPEG.
+    public func setPicture(_ picture: Data, of id: Slot.ID) throws {
+        let folder = try session.folder(named: id, in: session.folder(named: Self.pictures, in: waypointFolder, storage), storage)
+        try session.put(picture, named: "\(id).jpg", in: folder, storage)
+    }
+
+    public func markListed(_ id: Slot.ID) { try? FileManager.default.removeItem(at: unlistedNote(id)) }
+
+    /// Takes away a mission that `add` copied and DJI Fly never got to know.
+    public func remove(_ id: Slot.ID) throws {
+        guard isUnlisted(id) else { return }
+        let folders = try session.children(of: waypointFolder, in: storage)
+        if let previews = folders.first(where: { $0.isFolder && $0.name == Self.pictures }) {
+            for folder in try session.children(of: previews.handle, in: storage) where folder.name == id { try session.delete(folder) }
+        }
+        for folder in folders where folder.name == id { try session.delete(folder) }
+        markListed(id)
+    }
+
+    private func missions() throws -> [MTPSession.Object] {
+        try session.children(of: waypointFolder, in: storage).filter { $0.isFolder && UUID(uuidString: $0.name) != nil }
+    }
+
+    /// Notes a mission that is being added, until DJI Fly has it.
+    private func unlistedNote(_ id: Slot.ID) -> URL { backups.appending(path: "\(id).unlisted") }
+    private func isUnlisted(_ id: Slot.ID) -> Bool { FileManager.default.fileExists(atPath: unlistedNote(id).path(percentEncoded: false)) }
 
     private struct Saved {
         let file: MTPSession.Object?
@@ -145,6 +187,11 @@ public enum ControllerError: Error, Equatable, LocalizedError {
     case slotGone
     case notVerified
     case slotLeftEmpty(backup: URL)
+    case noAccess
+    case debuggingBusy
+    case droneOn
+    case commandFailed
+    case listChanged
     case downloadMissing(String)
     case noDownloadFolder
     case copyDamaged(String)
@@ -161,6 +208,11 @@ public enum ControllerError: Error, Equatable, LocalizedError {
         case .slotGone: "That mission is no longer on the controller."
         case .notVerified: "The controller did not store the flight correctly. The mission it replaced is back in place."
         case .slotLeftEmpty(let backup): "The transfer failed and the old mission could not be put back. It is saved at \(backup.path(percentEncoded: false))."
+        case .noAccess: "The controller isn’t letting Groundline add missions."
+        case .debuggingBusy: "Another app is using the controller’s USB debugging. Quit Android Studio, or run adb kill-server."
+        case .droneOn: "The drone is on. Turn it off, then send."
+        case .commandFailed: "DJI Fly didn’t take it. Open DJI Fly on the controller, then try again."
+        case .listChanged: "This version of DJI Fly keeps its missions in a way Groundline doesn’t know. A flight can still replace a saved mission."
         case .downloadMissing(let name): "\(name) isn’t in that folder, or isn’t the exact file Groundline expects."
         case .noDownloadFolder: "The controller has no Download folder in its own storage."
         case .copyDamaged(let name): "\(name) did not copy correctly. Try again."

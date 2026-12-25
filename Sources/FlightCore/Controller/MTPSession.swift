@@ -1,13 +1,5 @@
 import Foundation
 
-/// Bytes to and from a device's bulk endpoints.
-public protocol MTPTransport: AnyObject {
-    func write(_ data: Data) throws
-    /// One bulk transfer, up to 512 KB. Empty for a zero-length packet.
-    func read() throws -> Data
-    var maxPacketSize: Int { get }
-}
-
 /// The part of the Media Transfer Protocol needed to list, read, delete and add files.
 final class MTPSession {
     struct Object {
@@ -30,12 +22,12 @@ final class MTPSession {
     private static let undefined: UInt16 = 0x3000
     static let root: UInt32 = 0xFFFF_FFFF
 
-    private let transport: any MTPTransport
+    private let transport: any BulkTransport
     private var transaction: UInt32 = 0
     /// Bytes that arrived after the container being read.
     private var pending = Data()
 
-    init(_ transport: any MTPTransport) throws {
+    init(_ transport: any BulkTransport) throws {
         self.transport = transport
         do {
             try run(.openSession, [1])
@@ -82,19 +74,44 @@ final class MTPSession {
     func delete(_ object: Object) throws { try run(.delete, [object.handle, 0]) }
 
     func add(_ data: Data, named name: String, to parent: UInt32, in storage: UInt32) throws {
+        try announce(name, Self.undefined, size: data.count, in: parent, storage)
+        try run(.sendObject, sending: data)
+    }
+
+    /// Leaves a file in a folder, in place of any it has with that name, and reads it back.
+    func put(_ data: Data, named name: String, in folder: UInt32, _ storage: UInt32) throws {
+        let old = try children(of: folder, in: storage).filter { !$0.isFolder && $0.name == name }
+        if old.count == 1, old[0].size == data.count, try read(old[0]) == data { return }
+        for file in old { try delete(file) }
+        try add(data, named: name, to: folder, in: storage)
+        guard let written = try children(of: folder, in: storage).first(where: { $0.name == name }),
+              try read(written) == data else { throw ControllerError.copyDamaged(name) }
+    }
+
+    /// The folder with this name in another one, made if it isn't there.
+    func folder(named name: String, in parent: UInt32, _ storage: UInt32) throws -> UInt32 {
+        func find() throws -> UInt32? { try children(of: parent, in: storage).first { $0.isFolder && $0.name == name }?.handle }
+        if let folder = try find() { return folder }
+        try announce(name, Self.folder, size: 0, in: parent, storage)
+        guard let made = try find() else { throw ControllerError.copyDamaged(name) }
+        return made
+    }
+
+    /// Says what comes next. That alone makes a folder.
+    private func announce(_ name: String, _ format: UInt16, size: Int, in parent: UInt32, _ storage: UInt32) throws {
         var info = Data()
         info.append(little: storage)
-        info.append(little: Self.undefined)
+        info.append(little: format)
         info.append(little: UInt16(0))            // protection
-        info.append(little: UInt32(data.count))
+        info.append(little: UInt32(size))
         info += Data(count: 26)                   // thumbnail and image sizes
         info.append(little: parent)
-        info += Data(count: 10)                   // association and sequence number
+        info.append(little: UInt16(format == Self.folder ? 1 : 0))
+        info += Data(count: 8)                    // the rest of the folder kind, and a sequence number
         info.append(UInt8(name.utf16.count + 1))
         for unit in name.utf16 + [0] { info.append(little: unit) }
         info += Data(count: 3)                    // no dates or keywords
         try run(.sendObjectInfo, [storage, parent], sending: info)
-        try run(.sendObject, sending: data)
     }
 
     /// One transaction: command, then data in or out, then the device's response.
@@ -140,7 +157,7 @@ final class MTPSession {
         func fill(to count: Int) throws {
             var empty = 0
             while pending.count < count {
-                let more = try transport.read()
+                let more = try transport.read(upTo: 512 * 1024)
                 empty = more.isEmpty ? empty + 1 : 0
                 guard empty < 3 else { throw ControllerError.unexpectedReply }
                 pending += more

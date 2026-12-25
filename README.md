@@ -22,8 +22,11 @@ App/build.sh                                     # builds App/build/Groundline.a
 swift run groundline plan site.json flights/     # one KMZ per battery
 swift run groundline controller                  # list the missions on a plugged-in DJI RC; changes nothing
 swift run groundline send site.json 1 <mission>  # replace a mission with flight 1
-swift run groundline setup ~/Downloads           # copy what docs/RC2-SETUP.md needs to an RC 2
+swift run groundline setup ~/Downloads           # experimental: copy what docs/RC2-SETUP.md needs to an RC 2
 ```
+
+[docs/RC2-SETUP.md](docs/RC2-SETUP.md) is how a pilot gets flights onto an RC 2.
+[docs/RC2-INTERNALS.md](docs/RC2-INTERNALS.md) is everything we know about how DJI Fly keeps missions there, for anyone building on it.
 
 ## What is easy to get wrong
 
@@ -47,8 +50,14 @@ swift run groundline setup ~/Downloads           # copy what docs/RC2-SETUP.md n
   `parallel` action groups. A camera tilt and a photo at the same waypoint give a photo at the wrong angle.
 - **`waypointHeadingAngleEnable` is 1 where the drone stops and 0 where it flies through**, whatever the heading mode. DJI doesn't
   document it. All 103 waypoints in four files DJI Fly wrote follow that, one of them on a real RC 2.
-- **DJI Fly has no import.** It only lists missions it made, so `Controller` replaces the file of one of those, after backing
-  it up, and copies the drone's model code from it.
+- **DJI Fly has no import.** It only lists missions in its own database, so `Controller` replaces the file of one of those, after
+  backing it up, and copies the drone's model code from it. The app only picks two-point missions by itself, and asks before it
+  replaces anything the pilot saved.
+- **Adding missions to that database is a hack**, off until the pilot turns it on in Settings, and for an RC 2 only. `ControllerSetup`
+  gets access, `MissionList` changes one row at a time through `App/Agent/agent.c`, and the plan's `sent` remembers which missions it
+  made so it can update them. If DJI changes the table, nothing is written and the app replaces files instead.
+- **The files go on before the row, and DJI Fly restarts after a mission changes.** Otherwise it can upload a mission that isn't there
+  yet, or open the old flight and save it back.
 - **DJI Fly keeps the camera out of the mission.** Lens, photo or video mode, photo size, shutter and white balance are all set
   by hand, once for the whole route. `Mission.camera` works them out and the send sheet lists them. A mission can only take
   photos and start or stop a recording, so for timed photos the pilot starts the timer.
