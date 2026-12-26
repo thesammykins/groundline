@@ -224,7 +224,7 @@ final class SendModel {
     private func read() async {
         do {
             let found = try await link.slots(), access = isExperimental ? try await link.access() : nil
-            (slots, trouble, needsReading) = (found, nil, false)
+            (slots, trouble, needsReading) = (inOrder(found), nil, false)
             if let access { use(access) }
             pick(from: found)
         } catch {
@@ -235,9 +235,16 @@ final class SendModel {
     /// The pilot may be saving placeholders in DJI Fly right now.
     private func lookForMore() async {
         guard let found = try? await link.slots() else { return needsReading = true }
-        guard found.map(\.id) != slots?.map(\.id), phase == .choosing else { return }
-        slots = found
+        guard Set(found.map(\.id)) != Set(slots?.map(\.id) ?? []), phase == .choosing else { return }
+        slots = inOrder(found)
         pick(from: found)
+    }
+
+    /// DJI Fly lists a plan's flights in their order, but the last one sent has the newest file.
+    private func inOrder(_ slots: [Controller.Slot]) -> [Controller.Slot] {
+        func place(_ slot: Controller.Slot) -> Int { made.ids.firstIndex(of: slot.id) ?? 0 }
+        var own = slots.filter { isOwn($0.id) }.sorted { place($0) < place($1) }.makeIterator()
+        return slots.map { isOwn($0.id) ? own.next()! : $0 }
     }
 
     private func checkAccess() async {
