@@ -86,8 +86,14 @@ struct Camera {
     private(set) var along: Double
     /// Pixels across the photo or the video frame.
     private(set) var width: Int
+    /// Seconds from one photo to the next.
+    let pace: Double
 
-    init(_ lens: Lens, _ mode: PhotoMode) {
+    /// How much longer than `PhotoMode.interval` a photo gets when it has a waypoint of its own. Pilots report that one asked for too
+    /// soon is skipped without a warning. A Mini 5 Pro flew up to 11% faster than planned, and is reported to take 3% longer to save 50 MP.
+    private static let spare = 1.15
+
+    init(_ lens: Lens, _ mode: PhotoMode, isTimed: Bool) {
         let w = Double(mode.width), h = Double(mode.height)
         let diagonal = tan(lens.fieldOfView / 2 * .pi / 180)
         self.lens = lens
@@ -95,11 +101,12 @@ struct Camera {
         across = diagonal * w / hypot(w, h)
         along = diagonal * h / hypot(w, h)
         width = mode.width
+        pace = isTimed ? mode.interval : mode.interval * Self.spare
     }
 
     /// 4K video. DJI does not publish how it crops the sensor, so this assumes the full width.
     init(filming lens: Lens) {
-        self.init(lens, lens.photoModes[0])
+        self.init(lens, lens.photoModes[0], isTimed: true)
         along = across * 9 / 16
         width = 3840
     }

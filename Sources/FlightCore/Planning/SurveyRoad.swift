@@ -73,7 +73,7 @@ extension SurveyLines {
                 // The timer keeps its own pace, so a short part does not slow the rest of its line.
                 let gap = survey.isTimed ? place.gap : place.gap * fit
                 // Rounded down, because the file holds one decimal and these can be slow enough for that to matter.
-                let speed = (min(Site.transitSpeed, gap / camera.mode.interval) * 10 + 0.05).rounded(.down) / 10
+                let speed = (min(Site.transitSpeed, gap / camera.pace) * 10 + 0.05).rounded(.down) / 10
                 stations.append(Station(point: a + along * (place.at * fit), aboveGround: survey.height, tilt: survey.tilt, facing: .path,
                                         action: .photo, stops: false, speed: speed,
                                         isBend: part > 0 && index == 0))

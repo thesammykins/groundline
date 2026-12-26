@@ -68,6 +68,9 @@ with Groundline Link, the app in `Link`. Its APK is on the [releases page](https
 - **DJI Fly keeps the camera out of the mission.** Lens, photo or video mode, photo size, shutter and white balance are all set
   by hand, once for the whole route. `Mission.camera` works them out and the send sheet lists them. A mission can only take
   photos and start or stop a recording, so for timed photos the pilot starts the timer.
+- **New plans take a photo at each waypoint**, so the pilot only sets the camera to Photo, Single Shot. Pilots report
+  that a photo asked for too soon is skipped without a warning, so each gets 15% longer than the shortest interval DJI publishes
+  (`Camera.pace`). A timed plan takes fewer flights, but the pilot has to start the timer.
 - **A lens changes the distance, not the detail.** `Subject.detail` is what one pixel covers; a longer lens moves the passes out.
   A survey stores its height, so `PlanEditor` moves that when the lens or drone changes, as far as the limits allow.
 - **A timed survey only has waypoints at the ends of lines** and where the ground bends, so it needs far fewer flights. The timer

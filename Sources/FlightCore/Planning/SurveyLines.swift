@@ -33,7 +33,7 @@ struct SurveyLines {
         guard site.heights.contains(survey.height) else {
             throw .invalid("Fly between \(Int(site.heights.lowerBound)) and \(Int(site.heights.upperBound)) m above this ground")
         }
-        guard 2 * camera.along * survey.height * (1 - survey.frontOverlap) / camera.mode.interval >= Site.slowest else {
+        guard 2 * camera.along * survey.height * (1 - survey.frontOverlap) / camera.pace >= Site.slowest else {
             throw .invalid("The camera cannot take photos that close together. Fly higher or use less front overlap.")
         }
         let bearing = survey.purpose == .road ? nil : survey.bearing ?? Self.quickestBearing(over: area, survey, camera: camera, site: site)
@@ -98,7 +98,7 @@ struct SurveyLines {
             let p = Point(x, y).rotated(clockwise: bearing)
             let gap = site.spacing(at: p, towards: direction, height: survey.height, reach: camera.along, overlap: survey.frontOverlap)
             line.append(Station(point: p, aboveGround: survey.height, tilt: tilt, facing: .path, action: .photo, stops: false,
-                                speed: min(Site.transitSpeed, gap / camera.mode.interval)))
+                                speed: min(Site.transitSpeed, gap / camera.pace)))
             if forward ? y >= end : y <= end { break }
             y += forward ? gap : -gap
         }
@@ -115,7 +115,7 @@ struct SurveyLines {
     /// does climbing, so on a slope this tends to run along the contour.
     private static func quickestBearing(over area: [Point], _ survey: Survey, camera: Camera, site: Site) -> Double {
         let gap = 2 * camera.across * survey.height * (1 - survey.sideOverlap)
-        let speed = min(Site.transitSpeed, 2 * camera.along * survey.height * (1 - survey.frontOverlap) / camera.mode.interval)
+        let speed = min(Site.transitSpeed, 2 * camera.along * survey.height * (1 - survey.frontOverlap) / camera.pace)
         func seconds(_ bearing: Double) -> Double {
             let turned = area.map { $0.rotated(clockwise: -bearing) }
             let left = turned.map(\.x).min()!, right = turned.map(\.x).max()!

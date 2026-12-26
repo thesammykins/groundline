@@ -52,7 +52,7 @@ public enum Planner {
             // On a timed survey the photos so far only mark where lines start and end.
             let lineEnds = isTimedSurvey ? stations.indices.filter { stations[$0].action == .photo && stations[$0].stops } : []
             if isTimedSurvey { for i in stations.indices { stations[i].action = nil } }
-            let waypoints = site.waypoints(stations)
+            let waypoints = site.waypoints(stations, every: camera.pace)
             let timed = site.timed(waypoints, lineEnds: lineEnds, every: camera.mode.interval)
             if isTimedSurvey { photos = timed.count }
             return Flight(waypoints: waypoints, check: FlightCheck(
@@ -324,7 +324,7 @@ struct Site {
             result.append(Station(point: a.point + along * at,
                                   aboveGround: a.aboveGround + (b.aboveGround - a.aboveGround) * at / length,
                                   tilt: b.tilt, facing: b.facing, action: .photo, stops: false,
-                                  speed: min(5, step / camera.mode.interval)))
+                                  speed: min(5, step / camera.pace)))
         }
     }
 
@@ -356,10 +356,19 @@ struct Site {
         return low
     }
 
-    func waypoints(_ stations: [Station]) -> [Waypoint] {
-        stations.enumerated().map { index, station in
+    /// `pace` is how many seconds each photo needs before the next.
+    func waypoints(_ stations: [Station], every pace: Double) -> [Waypoint] {
+        // The drone eases from one waypoint's speed to the next, so both ends of the way between two photos have to be slow enough.
+        var fastest = Array(repeating: Double.infinity, count: stations.count)
+        let photos = stations.indices.filter { stations[$0].action == .photo }
+        for (a, b) in zip(photos, photos.dropFirst()) {
+            let length = (a..<b).reduce(0) { $0 + stations[$1].point.distance(to: stations[$1 + 1].point) }
+            // Rounded down, because the file holds one decimal.
+            for i in a...b { fastest[i] = min(fastest[i], (length / pace * 10 + 0.05).rounded(.down) / 10) }
+        }
+        return stations.enumerated().map { index, station in
             // Slow a steep leg to what the drone can climb.
-            var speed = station.speed
+            var speed = min(station.speed, fastest[index])
             let height = (rise(station.point) ?? 0) + station.aboveGround
             if index + 1 < stations.count {
                 let next = stations[index + 1]

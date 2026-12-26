@@ -44,7 +44,7 @@ public struct PassShape: Sendable {
          capture: Capture) {
         let distance = reach / cos(tilt * .pi / 180), pixel = camera.pixel(from: distance)
         let speed = switch capture {
-        case .photos, .timed: min(8, spacing / camera.mode.interval)
+        case .photos, .timed: min(8, spacing / camera.pace)
         case .video: min(4, 0.5 * pixel * 500)  // Under half a pixel of movement at 1/500 s.
         }
         self.kind = kind
@@ -64,7 +64,7 @@ public struct PassShape: Sendable {
     /// A small ring gets fewer photos than asked for, because the drone cannot fly slowly enough to take them all.
     static func ring(_ kind: Kind = .ring, tilt: Double, out: Double, reach: Double, height: Double, photos: Int, camera: Camera,
                      capture: Capture) -> PassShape {
-        let length = 2 * .pi * out, photos = min(photos, max(3, Int(length / camera.mode.interval / Site.slowest)))
+        let length = 2 * .pi * out, photos = min(photos, max(3, Int(length / camera.pace / Site.slowest)))
         return PassShape(kind, tilt: tilt, out: out, reach: reach, height: height, photos: photos, spacing: length / Double(photos),
                          camera: camera, capture: capture)
     }

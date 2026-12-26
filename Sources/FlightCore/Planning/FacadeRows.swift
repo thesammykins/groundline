@@ -43,7 +43,7 @@ extension Facade {
     /// Photos along a row, which starts and ends one photo past the wall so its ends are seen
     /// as often as its middle. They are no closer than the drone can fly slowly enough to take.
     private func photos(_ camera: Camera) -> (count: Int, past: Double, spacing: Double) {
-        let past = max(2 * camera.across * reach(camera) * (1 - overlapAlong), camera.mode.interval * Site.slowest)
+        let past = max(2 * camera.across * reach(camera) * (1 - overlapAlong), camera.pace * Site.slowest)
         let steps = max(2, Int(((length + 2 * past) / past - 0.05).rounded(.up)))
         return (steps + 1, past, (length + 2 * past) / Double(steps))
     }

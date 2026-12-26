@@ -45,12 +45,13 @@ public struct FlightPlan: Sendable, Codable, Equatable {
             throw .invalid("\(aircraft.name) has no \(id) mm lens")
         }
         if let subject = route.subject {
-            return (aircraft, subject.capture == .video ? Camera(filming: lens) : Camera(lens, lens.photoModes[0]))
+            return (aircraft, subject.capture == .video ? Camera(filming: lens) : Camera(lens, lens.photoModes[0], isTimed: subject.capture == .timed))
         }
         guard let mode = lens.photoModes.first(where: { $0.megapixels == megapixels }) else {
             throw .invalid("The \(id) mm lens on \(aircraft.name) does not take \(megapixels) MP photos")
         }
-        return (aircraft, Camera(lens, mode))
+        let isTimed = if case .survey(let survey) = route { survey.isTimed } else { false }
+        return (aircraft, Camera(lens, mode, isTimed: isTimed))
     }
 
     /// What one pixel covers on a surface facing the camera, in metres. Nil when the drone
@@ -221,7 +222,7 @@ public struct Survey: Sendable, Codable, Equatable {
     public static let crossTilt = -60.0
 
     public init(purpose: Purpose, area: [Coordinate], width: Double = 12, height: Double, frontOverlap: Double = 0.8,
-                sideOverlap: Double? = nil, bearing: Double? = nil, lens: Lens.ID? = nil, isTimed: Bool = true, cross: Cross? = Cross()) {
+                sideOverlap: Double? = nil, bearing: Double? = nil, lens: Lens.ID? = nil, isTimed: Bool = false, cross: Cross? = Cross()) {
         self.purpose = purpose
         self.area = area
         self.width = width
@@ -312,7 +313,7 @@ public struct Tower: Subject, Codable, Equatable {
 
     public init(centre: Coordinate, size: Double = 2, height: Double = 35, lowest: Double = 8, detail: Double = 0.005,
                 tilt: Double = -30, photosPerRing: Int = 45, overlap: Double = 0.6, hasTopRing: Bool = true,
-                lens: Lens.ID, capture: Capture = .timed) {
+                lens: Lens.ID, capture: Capture = .photos) {
         self.centre = centre
         self.size = size
         self.height = height
@@ -356,7 +357,7 @@ public struct Facade: Subject, Codable, Equatable {
 
     public init(left: Coordinate, right: Coordinate, height: Double = 14, lowest: Double = 8, detail: Double = 0.005,
                 looks: [Look] = [.straight, .down], downTilt: Double = -20, overlapAlong: Double = 0.8,
-                overlapBetween: Double = 0.8, lens: Lens.ID, capture: Capture = .timed) {
+                overlapBetween: Double = 0.8, lens: Lens.ID, capture: Capture = .photos) {
         self.left = left
         self.right = right
         self.height = height
