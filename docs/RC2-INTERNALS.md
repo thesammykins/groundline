@@ -131,7 +131,8 @@ up by itself, and Groundline does after 3 seconds.
 
 **The simplest way in is to set `ro.boot.dbg_cnt`.** DJI's own program then answers as root, with no key. [RC2-ROOT.md](RC2-ROOT.md) covers
 that. On Groundline's side the two ways differ in one place: root stays on after a send, so `MissionList` only turns access off when it is
-the system user.
+the system user and `service.adb.tcp.port` is empty. That is the replacement our script starts. OpenKatmai's is the system user too, but
+its script sets the port to 5555 and its Toolbox needs it, so Groundline leaves that one on.
 
 ### DJI's service app
 

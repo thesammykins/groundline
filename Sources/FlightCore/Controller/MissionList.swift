@@ -39,15 +39,16 @@ public final class MissionList {
     private let agent: Data
     private var isPrepared = false
     /// Whether sending ends access. The replacement `ControllerSetup` starts is the system user, and is only lent. DJI's own USB
-    /// debugging is root, and stays on until the controller restarts.
+    /// debugging is root, and stays on until the controller restarts. OpenKatmai runs the same replacement for its own apps, and
+    /// that isn't ours to end. It listens on a network port, which `ControllerSetup` closes.
     public let isLent: Bool
 
     /// Nil while access is off. `agent` is App/Agent/agent.so.
     public init?(_ transport: any BulkTransport, agent: Data) throws {
         guard let shell = try ADBSession(transport) else { return nil }
-        let user = try shell.shell("id -u; getprop ro.product.device")
-        guard ["0\nrc331", "1000\nrc331"].contains(user) else { return nil }
-        isLent = user.hasPrefix("1000")
+        let answers = try shell.shell("id -u; getprop ro.product.device; getprop service.adb.tcp.port").split(separator: "\n")
+        guard answers.count >= 2, ["0", "1000"].contains(answers[0]), answers[1] == "rc331" else { return nil }
+        isLent = answers[0] == "1000" && answers.count == 2
         self.shell = shell
         self.agent = agent
     }
