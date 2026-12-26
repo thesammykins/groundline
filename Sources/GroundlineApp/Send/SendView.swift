@@ -2,42 +2,52 @@ import FlightCore
 import MapKit
 import SwiftUI
 
-/// Puts the flights on a plugged-in controller, as new missions or in place of ones saved there.
+/// Puts the flights on a plugged-in controller, as new missions or in place of ones saved there. They go by themselves unless the pilot
+/// asked to choose where.
 struct SendView: View {
     @State private var model: SendModel
-    @State private var isAsking = false
     @State private var hasCopied = false
     @FocusState private var isNaming: Bool
     /// The zones the flights go through.
     private let zones: [Zone]
+    private let goesByItself: Bool
     @Environment(\.dismiss) private var dismiss
 
-    init(mission: Mission, plan: FlightPlan, zones: [Zone], sent: SentMissions?, onSent: @escaping (SentMissions) -> Void) {
-        self.zones = zones
+    init(mission: Mission, plan: FlightPlan, zones: [Zone], sent: SentMissions?, goesByItself: Bool,
+         onSent: @escaping (SentMissions) -> Void) {
+        (self.zones, self.goesByItself) = (zones, goesByItself)
         _model = State(initialValue: SendModel(mission: mission, plan: plan, isExperimental: UserDefaults.standard.bool(forKey: SettingsView.addsMissions),
-                                               sent: sent, onSent: onSent))
+                                               sent: sent, goesByItself: goesByItself, onSent: onSent))
     }
 
     var body: some View {
         HStack(alignment: .top, spacing: 28) {
             VStack(alignment: .leading, spacing: 16) {
-                if model.namesMissions {
-                    TextField("Name in DJI Fly", text: $model.name)
-                        .focused($isNaming)
-                        .disabled(model.isSending || !model.sent.isEmpty)
-                        // The sheet would otherwise open with the name selected, one key away from being lost.
-                        .onAppear { Task { isNaming = false } }
-                }
-                ScrollView {
-                    VStack(spacing: 14) {
-                        ForEach(model.mission.flights.indices, id: \.self, content: flight)
+                if isSettingUp {
+                    LinkSetup(model: model)
+                } else {
+                    if model.namesMissions {
+                        TextField("Name in DJI Fly", text: $model.name)
+                            .focused($isNaming)
+                            .disabled(model.phase != .choosing || !model.sent.isEmpty && !(model.isDone && model.changedList))
+                            // The sheet would otherwise open with the name selected, one key away from being lost.
+                            .onAppear { Task { isNaming = false } }
                     }
+                    ScrollView {
+                        VStack(spacing: 14) {
+                            ForEach(model.mission.flights.indices, id: \.self, content: flight)
+                        }
+                    }
+                    .scrollBounceBehavior(.basedOnSize)
+                    // A scroll bar takes the width that each flight's time needs.
+                    .scrollIndicators(.never)
+                    facts
                 }
-                .scrollBounceBehavior(.basedOnSize)
-                // A scroll bar takes the width that each flight's time needs.
-                .scrollIndicators(.never)
-                if model.needsAccess { SetupSteps(model: model) } else { facts }
-                footer
+                VStack(alignment: .leading, spacing: 10) {
+                    notes
+                    HStack { buttons }
+                }
+                .fixedSize(horizontal: false, vertical: true)
             }
             .frame(width: 350)
             VStack(alignment: .leading, spacing: 0) {
@@ -50,8 +60,9 @@ struct SendView: View {
         .frame(width: 880, height: 580)
         .interactiveDismissDisabled(model.isSending)
         .task { await model.watch() }
-        .onChange(of: model.canSend) { if !model.canSend { isAsking = false } }
     }
+
+    private var isSettingUp: Bool { model.phase == .waiting && model.need == .link }
 
     // MARK: Flights
 
@@ -84,12 +95,19 @@ struct SendView: View {
         .accessibilityHidden(true)
     }
 
+    private var isChoosing: Bool {
+        switch model.phase {
+        case .choosing, .failed: true
+        case .waiting, .sending, .finishing, .renaming: false
+        }
+    }
+
     @ViewBuilder private func status(_ index: Int) -> some View {
         if model.sent.contains(index) {
             Label("Sent", systemImage: "checkmark").labelStyle(.titleAndIcon)
         } else if case .sending(index, let step) = model.phase {
             Text(step.title).foregroundStyle(.secondary)
-        } else if let slots = model.slots, !model.isSending, !isAsking {
+        } else if let slots = model.slots, isChoosing {
             Picker("Where \(model.label(of: index) ?? "this flight") goes", selection: Binding(
                 get: { model.picks[index] }, set: { model.choose($0, for: index) })) {
                 if model.takesNew {
@@ -193,61 +211,95 @@ struct SendView: View {
 
     // MARK: Buttons
 
-    private var footer: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if isAsking {
-                if let question { Text(question).fixedSize(horizontal: false, vertical: true) }
-                if let way = model.mission.wayHome, way.isOver {
-                    Text("Return to Home can reach \(way.height) above the ground. \(way.rule)").foregroundStyle(.red)
-                }
-                if let low = model.mission.lowFlying(model.plan) { Text(low).foregroundStyle(.red) }
-            } else if case .failed(let reason, _) = model.phase {
-                Text(reason).foregroundStyle(.red).textSelection(.enabled)
-            } else if model.needsReopening {
-                Text("Close DJI Fly on the controller and open it again. Until then it can open the old flight, and saving there would bring that back.")
-            } else if model.needsAccess, let problem = model.setupProblem ?? model.accessProblem {
-                Text(problem).foregroundStyle(.red)
-            } else if model.hasNewList, model.sent.isEmpty {
-                Text("DJI Fly’s last update changed how it lists missions, so flights can only replace saved ones for now.")
-            } else if model.missing > 0 {
-                Text(model.missing == 1 ? "Save another mission in DJI Fly to send \(model.picks.count == 1 ? "this flight" : "every flight"). Two points are enough."
-                    : "Save \(model.missing) more missions in DJI Fly to send every flight, one for each battery. Two points are enough.")
-            } else if model.slots != nil, model.queue.isEmpty, model.sent.isEmpty {
-                Text("Pick where \(model.picks.count == 1 ? "this flight" : "each flight") goes.")
-            } else if !model.leftOver.isEmpty {
-                Text("\(model.leftOver.formatted()) \(model.leftOver.count == 1 ? "is" : "are") still on the controller. Delete \(model.leftOver.count == 1 ? "it" : "them") in DJI Fly if you don’t need \(model.leftOver.count == 1 ? "it" : "them").")
-            }
-            HStack {
-                if isAsking {
-                    Button(model.replaced.isEmpty ? "Send" : "Replace") {
-                        isAsking = false
-                        model.send()
-                    }
-                    .buttonStyle(.borderedProminent)
-                    Button("Cancel") { isAsking = false }.keyboardShortcut(.cancelAction)
-                } else if model.queue.isEmpty, !model.sent.isEmpty, !model.isSending {
-                    Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
-                } else {
-                    Button(sendTitle) { if case .failed = model.phase { model.send() } else if needsAsking { isAsking = true } else { model.send() } }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(!model.canSend)
-                    Button("Close") { dismiss() }.keyboardShortcut(.cancelAction).disabled(model.isSending)
-                }
-            }
-        }
-        .fixedSize(horizontal: false, vertical: true)
-    }
-
-    private var sendTitle: String {
+    @ViewBuilder private var notes: some View {
         switch model.phase {
-        case .sending, .finishing: "Sending"
-        case .failed(_, let isCutOff): isCutOff ? "Finish Sending" : "Send Again"
-        case .choosing: "Send \(count(model.queue.isEmpty ? model.mission.flights.count : model.queue.count, "Flight"))"
+        case .choosing: advice
+        case .waiting: waiting
+        case .failed(let reason, _): Text(reason).foregroundStyle(.red).textSelection(.enabled)
+        case .sending, .finishing, .renaming: EmptyView()
         }
     }
 
-    /// Asks before anything the pilot saved goes, and when a flight has something they should know. Nothing else needs a second look.
-    private var needsAsking: Bool { question != nil || model.mission.wayHome?.isOver == true || model.mission.lowFlying(model.plan) != nil }
+    /// What the flights are waiting for. They go by themselves once it is there.
+    @ViewBuilder private var waiting: some View {
+        switch model.need {
+        case .answer:
+            if model.hasNewList { newList }
+            if let question { Text(question).fixedSize(horizontal: false, vertical: true) }
+            if let way = model.mission.wayHome, way.isOver {
+                Text("Return to Home can reach \(way.height) above the ground. \(way.rule)").foregroundStyle(.red)
+            }
+            if let low = model.mission.lowFlying(model.plan) { Text(low).foregroundStyle(.red) }
+        case .controller:
+            if let cut = model.cutOff {
+                Text("\(model.label(of: cut.flight) ?? "This flight") was cut off. Plug the controller back in and it carries on."
+                    + (cut.isReplacing ? " The mission it was replacing is safe on this Mac." : ""))
+            } else if model.isPluggedIn {
+                Text("This sends by itself once the controller is ready.")
+            } else {
+                Text("Plug in the controller and this sends by itself.")
+            }
+        case .link: if let problem = model.problem { Text(problem).foregroundStyle(.red) }
+        case .access: Text("Groundline Link isn’t letting this Mac in. If the RC 2 has finished starting, turn Link on and this sends by itself.")
+        case .otherApp: Text("Another app is using the controller’s USB debugging. Quit Android Studio, or run adb kill-server, and this sends by itself.")
+        case .droneOff: Text("The drone is on. Turn it off and this sends by itself.")
+        case nil: EmptyView()
+        }
+    }
+
+    private var newList: some View {
+        Text("DJI Fly’s last update changed how it lists missions, so flights can only replace saved ones for now.")
+    }
+
+    @ViewBuilder private var advice: some View {
+        if let problem = model.problem {
+            Text(problem).foregroundStyle(.red)
+        } else if model.needsReopening {
+            Text("Close DJI Fly on the controller and open it again. Until then it can open the old flight, and saving there would bring that back.")
+        } else if model.hasNewList, model.sent.isEmpty {
+            newList
+        } else if model.missing > 0 {
+            Text(model.missing == 1 ? "Save another mission in DJI Fly to send \(model.picks.count == 1 ? "this flight" : "every flight"). Two points are enough."
+                : "Save \(model.missing) more missions in DJI Fly to send every flight, one for each battery. Two points are enough.")
+        } else if model.slots != nil, model.queue.isEmpty, model.sent.isEmpty {
+            Text("Pick where \(model.picks.count == 1 ? "this flight" : "each flight") goes.")
+        } else if !model.leftOver.isEmpty {
+            Text("\(model.leftOver.formatted()) \(model.leftOver.count == 1 ? "is" : "are") still on the controller. Delete \(model.leftOver.count == 1 ? "it" : "them") in DJI Fly if you don’t need \(model.leftOver.count == 1 ? "it" : "them").")
+        }
+    }
+
+    @ViewBuilder private var buttons: some View {
+        switch model.phase {
+        case .choosing where model.isDone:
+            if model.canRename {
+                Button("Rename", action: model.rename).keyboardShortcut(.defaultAction)
+            } else {
+                Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
+            }
+        case .choosing:
+            Button("Send \(count(model.queue.isEmpty ? model.mission.flights.count : model.queue.count, "Flight"))", action: model.send)
+                .buttonStyle(.borderedProminent)
+                .disabled(model.slots == nil || model.queue.isEmpty)
+            Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
+        case .failed(_, let isCutOff):
+            Button(isCutOff ? "Finish Sending" : "Send Again", action: model.send).buttonStyle(.borderedProminent)
+            Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
+        case .waiting:
+            switch model.need {
+            case .answer:
+                Button(!model.replaced.isEmpty ? "Replace" : goesByItself ? "Send Anyway" : "Send", action: model.agree).buttonStyle(.borderedProminent)
+            case .link:
+                if model.linkStep == nil { Button("Copy It to the RC 2", action: model.copyLink).buttonStyle(.borderedProminent) }
+            case nil: sending
+            case .controller, .access, .otherApp, .droneOff: EmptyView()
+            }
+            Button(model.cutOff == nil ? "Cancel" : "Stop") { if goesByItself { dismiss() } else { model.cancel() } }.keyboardShortcut(.cancelAction)
+        case .sending, .finishing: sending
+        case .renaming: Button("Rename") {}.disabled(true)
+        }
+    }
+
+    private var sending: some View { Button("Sending") {}.buttonStyle(.borderedProminent).disabled(true) }
 
     private var question: String? {
         let replaced = model.replaced, most = replaced.map(\.waypoints).max() ?? 0
@@ -263,14 +315,14 @@ struct SendView: View {
     @ViewBuilder private var screen: some View {
         if !model.isPluggedIn {
             message("No DJI controller is plugged in.")
-        } else if model.needsAccess {
-            SetupPicture(model: model)
+        } else if isSettingUp {
+            LinkPicture(model: model)
         } else if model.phase == .finishing(isRestarting: true) {
             message("Restarting DJI Fly").foregroundStyle(.secondary)
         } else if let slots = model.slots {
             ScrollView {
                 VStack(spacing: 0) {
-                    ForEach(model.picks.indices.filter { model.picks[$0] == .new }, id: \.self) { flight in
+                    ForEach(newRows, id: \.self) { flight in
                         row(flight: flight, title: model.name(of: flight), points: model.mission.flights[flight].waypoints.count, date: nil)
                     }
                     ForEach(slots) { slot in
@@ -281,12 +333,22 @@ struct SendView: View {
                     }
                 }
                 .padding(4)
+                .animation(.easeOut(duration: 0.25), value: newRows)
             }
             .scrollBounceBehavior(.basedOnSize)
         } else if let trouble = model.trouble {
             message(trouble)
         } else {
             ProgressView().controlSize(.small)
+        }
+    }
+
+    /// New missions, as the pilot plans them and then as each one arrives.
+    private var newRows: [Int] {
+        model.picks.indices.filter { flight in
+            guard model.picks[flight] == .new else { return false }
+            if case .sending(flight, _) = model.phase { return true }
+            return isChoosing || model.sent.contains(flight)
         }
     }
 

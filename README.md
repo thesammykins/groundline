@@ -22,11 +22,10 @@ App/build.sh                                     # builds App/build/Groundline.a
 swift run groundline plan site.json flights/     # one KMZ per battery
 swift run groundline controller                  # list the missions on a plugged-in DJI RC; changes nothing
 swift run groundline send site.json 1 <mission>  # replace a mission with flight 1
-swift run groundline setup ~/Downloads           # experimental: copy what docs/RC2-SETUP.md needs to an RC 2
 ```
 
-[docs/RC2-SETUP.md](docs/RC2-SETUP.md) is how a pilot gets flights onto an RC 2. [docs/RC2-ROOT.md](docs/RC2-ROOT.md) is how to get root on
-one, with the app in `Link`.
+[docs/RC2-SETUP.md](docs/RC2-SETUP.md) is how a pilot gets flights onto an RC 2. [docs/RC2-ROOT.md](docs/RC2-ROOT.md) is how to root one
+with Groundline Link, the app in `Link`. Its APK is on the [releases page](https://github.com/thesammykins/groundline/releases).
 [docs/RC2-INTERNALS.md](docs/RC2-INTERNALS.md) is everything we know about how DJI Fly keeps missions there, for anyone building on it.
 
 ## What is easy to get wrong
@@ -55,9 +54,12 @@ one, with the app in `Link`.
   backing it up, and copies the drone's model code from it. The app only picks two-point missions by itself, and asks before it
   replaces anything the pilot saved.
 - **Adding missions to that database is a hack**, off until the pilot turns it on in Settings, and for an RC 2 only. The app in `Link`
-  gets access, or `ControllerSetup` does with more steps. `MissionList` changes one row at a time through `App/Agent/agent.c`, and the
-  plan's `sent` remembers which missions it made so it can update them. If DJI changes the table, nothing is written and the app replaces
-  files instead.
+  gets access. `MissionList` changes one row at a time through `App/Agent/agent.c`, and the plan's `sent` remembers which missions it
+  made so it can update them. If DJI changes the table, nothing is written and the app replaces files instead.
+- **Send to Controller sends by itself.** `SendModel.need` is what it is waiting for: the pilot's answer, the controller, Link, or the
+  drone being off. It only asks about a risk, about replacing a mission the pilot saved, and before Link goes on for the first time.
+- **`Link/GroundlineLink.apk` is built by hand and committed**, because the Mac app carries it. Run `Link/build.sh` after changing
+  Link, with the key the last one was signed with. Android won't update it otherwise.
 - **The files go on before the row, and DJI Fly restarts after a mission changes.** Otherwise it can upload a mission that isn't there
   yet, or open the old flight and save it back.
 - **DJI Fly keeps the camera out of the mission.** Lens, photo or video mode, photo size, shutter and white balance are all set

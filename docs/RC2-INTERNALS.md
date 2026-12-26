@@ -130,13 +130,17 @@ The RC 2 has a USB debugging interface, but DJI's version of the program behind 
 up by itself, and Groundline does after 3 seconds.
 
 **The simplest way in is to set `ro.boot.dbg_cnt`.** DJI's own program then answers as root, with no key. [RC2-ROOT.md](RC2-ROOT.md) covers
-that. On Groundline's side the two ways differ in one place: root stays on after a send, so `MissionList` only turns access off when it is
-the system user and `service.adb.tcp.port` is empty. That is the replacement our script starts. OpenKatmai's is the system user too, but
-its script sets the port to 5555 and its Toolbox needs it, so Groundline leaves that one on.
+that, and it is what Groundline sets up. Groundline also accepts OpenKatmai's access, which is Android's system user, and leaves either one
+on after a send.
+
+The system user can do everything Groundline needs, with one trap: `pidof dji.go.v5` finds nothing, because Android hides other apps'
+processes from it. `dumpsys activity processes dji.go.v5` works for both.
 
 ### DJI's service app
 
-The first way we found is OpenKatmai's (reported), changed to stay off the network.
+This was the first way we found, before root. Groundline used it until version `1a9d2ab` and doesn't any more, because it needed two
+downloads we can't include, and a command typed on the RC 2 after every start. It is OpenKatmai's (reported), changed to stay off the
+network.
 
 1. **DJI's service app runs shell commands.** `DJI-Factory-Assistant.apk`, called 开发助手 on the controller, installs as an
    update to the one in `/vendor/app/dpad_fuli` and runs as Android's system user, UID 1000. Its page SHELL命令测试 runs whatever is typed.
@@ -159,8 +163,9 @@ its shared files, and it can't use `run-as` or `/data/local/tmp`. USB file trans
 
 ### The script
 
-`groundline setup` and the app both copy a script to `/sdcard/g`. Its text is in
-[ControllerSetup.swift](../Sources/FlightCore/Controller/ControllerSetup.swift). It took three discoveries to make it safe:
+Groundline copied a script to `/sdcard/g` for the pilot to run. Its text is in
+[the last version that had it](https://github.com/thesammykins/groundline/blob/1a9d2ab/Sources/FlightCore/Controller/ControllerSetup.swift).
+It took three discoveries to make it safe:
 
 - **OpenKatmai's script opens port 5555 on every network interface**, with no password. Ours clears `service.adb.tcp.port`, then checks
   that nothing listens there, and turns access off if something does. Port 5037 can still be reached over Wi-Fi, but it refused all six
@@ -193,7 +198,7 @@ Each statement also checks that the columns are the ones above, so if DJI change
 replacing files.
 
 It has added and updated missions on the RC 2 with root access, including an update while the old flight was open in DJI Fly and one while
-DJI Fly was still starting. The other rows were identical before and after.
+DJI Fly was still starting. The other rows were identical before and after. It has also worked through OpenKatmai's access.
 
 ### Checking for a drone
 
@@ -247,8 +252,7 @@ and as `2CA3:1021` after 28, then dropped out once more when `adbd` restarted, a
 
 ## Not tested
 
-- This repository's agent through DJI's service app. It has only run on the RC 2 with root.
-- The full 30-minute timer.
+- The full 30-minute timer in our old script.
 - Not sending while a drone is connected. That has only been tested on a simulated RC 2.
 - Deleting an added mission in DJI Fly, and flying one.
 - Any other controller, system build or DJI Fly version.

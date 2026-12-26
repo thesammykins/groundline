@@ -6,7 +6,12 @@ actor ControllerLink {
     /// Whether DJI Fly's list can be changed.
     enum Access: Equatable, Sendable {
         case on
-        case off(ControllerSetup.Status, isDebuggingOn: Bool)
+        /// Groundline Link is on the controller, and is off or hasn't started yet.
+        case off
+        /// Another app on this Mac is using the controller's USB debugging.
+        case busy
+        /// Groundline Link has never been opened on this controller.
+        case notInstalled
     }
 
     enum Destination: Sendable {
@@ -22,7 +27,11 @@ actor ControllerLink {
     /// Kept open between calls. Any failure drops both, so the next call starts a clean session.
     private var controller: Controller?
     private var list: MissionList?
-    private static let agent = Bundle.main.url(forResource: "agent", withExtension: "so").flatMap { try? Data(contentsOf: $0) } ?? Data()
+    private static let agent = resource("agent.so"), app = resource(LinkApp.fileName)
+
+    private static func resource(_ name: String) -> Data {
+        Bundle.main.url(forResource: name, withExtension: nil).flatMap { try? Data(contentsOf: $0) } ?? Data()
+    }
 
     nonisolated static var isPluggedIn: Bool { USBTransport.isControllerPluggedIn }
 
@@ -34,31 +43,21 @@ actor ControllerLink {
         }
     }
 
-    /// Asks again every time, because access ends by itself.
+    /// Asks again every time, because the pilot can turn access off on the controller.
     func access() throws -> Access {
         list = nil
-        var isDebuggingOn = true, isBusy = false
         do {
             list = try MissionList(USBTransport(.debugging), agent: Self.agent)
-        } catch ControllerError.noAccess {
-            isDebuggingOn = false
         } catch ControllerError.debuggingBusy {
-            isBusy = true
-        } catch {}  // The controller is part-way through turning access on or off.
+            return .busy
+        } catch {}  // Off, or part-way through going on or off.
         if list != nil { return .on }
-        let status = try withController { try $0.setupStatus() }
-        let isSetUp = ![.notCopied, .notRun].contains(status)
-        return .off(isBusy && isSetUp ? .failed(ControllerError.debuggingBusy.localizedDescription) : status, isDebuggingOn: isDebuggingOn)
+        return try withController { try $0.hasLink() } ? .off : .notInstalled
     }
 
-    func isDroneOn() throws -> Bool { try list?.isDroneOn() ?? false }
+    func isDroneOn() throws -> Bool { try withController { _ in try list?.isDroneOn() ?? false } }
 
-    /// Copies the pilot's downloads, giving the name of each as it starts.
-    nonisolated func setUp(_ files: [String: Data]) -> AsyncThrowingStream<String, any Error> {
-        AsyncThrowingStream { names in
-            Task { await run(names) { try $0.setUp(files) { names.yield($0) } } }
-        }
-    }
+    func copyLink() throws { try withController { try $0.copyLink(Self.app) } }
 
     /// Puts a flight on the controller, giving each step as it starts. Ends once the flight has been
     /// read back and matches.
@@ -68,15 +67,26 @@ actor ControllerLink {
         }
     }
 
-    /// Restarts DJI Fly if a mission it had changed, and gives whether access is still on.
-    func finish(restarting: Bool) throws -> Bool {
-        defer { (controller, list) = (nil, nil) }
-        guard let list else { return false }
-        try list.finish(restarting: restarting)
-        return !list.isLent
+    /// Restarts DJI Fly if a mission it had changed.
+    func finish(restarting: Bool) throws {
+        defer { close() }
+        try list?.finish(restarting: restarting)
     }
 
-    func close() { (controller, list) = (nil, nil) }
+    /// Gives missions already in DJI Fly's list new names.
+    func rename(_ entries: [MissionList.Entry], at date: Date) throws {
+        guard try access() == .on, let list else { throw ControllerError.noAccess }
+        try withController { _ in
+            // The newest is first in the list, so the first of these goes last.
+            for (index, entry) in entries.enumerated() { try list.put(entry, at: date - Double(index)) }
+        }
+        close()
+    }
+
+    func close() {
+        try? list?.clear()
+        (controller, list) = (nil, nil)
+    }
 
     private func put(_ flight: Flight, _ destination: Destination, _ steps: AsyncThrowingStream<Controller.Step, any Error>.Continuation) {
         run(steps) { controller in
@@ -124,7 +134,7 @@ actor ControllerLink {
             controller = open
             return try work(open)
         } catch {
-            (controller, list) = (nil, nil)
+            close()
             throw error
         }
     }

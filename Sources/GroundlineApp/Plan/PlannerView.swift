@@ -7,7 +7,7 @@ struct PlannerView: View {
     @Binding var document: PlanDocument
     @State private var editor = PlanEditor()
     @State private var camera = MapCamera()
-    @State private var isSending = false
+    @State private var sending: Sending?
     /// Where a new plan's map was sent, until the plan keeps the name.
     @State private var place: String?
     @State private var isSearching = true
@@ -16,6 +16,12 @@ struct PlannerView: View {
     @State private var shown: Extent?
     @Environment(\.newDocument) private var newDocument
     @Environment(\.undoManager) private var undoManager
+
+    /// How the send sheet opens.
+    enum Sending: Identifiable {
+        case byItself, choosing
+        var id: Self { self }
+    }
 
     /// How far out a subject's widest ring or row is, and which way a wall's drone faces.
     private struct Extent {
@@ -61,9 +67,10 @@ struct PlannerView: View {
                 }
             }
         }
-        .sheet(isPresented: $isSending) {
+        .sheet(item: $sending) { sending in
             if let mission = editor.mission, let plan = editor.plan {
-                SendView(mission: mission, plan: plan, zones: editor.zones.filter { mission.zones.contains($0.id) }, sent: document.site.sent) {
+                SendView(mission: mission, plan: plan, zones: editor.zones.filter { mission.zones.contains($0.id) }, sent: document.site.sent,
+                         goesByItself: sending == .byItself) {
                     document.site.sent = $0
                     saveSite()
                 }
@@ -124,10 +131,10 @@ struct PlannerView: View {
         if editor.plan == nil { isSearching = true } else { newDocument(PlanDocument()) }
     }
 
-    private func send() {
+    private func send(_ how: Sending) {
         Task {
             await editor.settle()
-            isSending = editor.isReady
+            if editor.isReady { sending = how }
         }
     }
 

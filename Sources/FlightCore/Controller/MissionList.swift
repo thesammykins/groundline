@@ -38,17 +38,12 @@ public final class MissionList {
     private let shell: ADBSession
     private let agent: Data
     private var isPrepared = false
-    /// Whether sending ends access. The replacement `ControllerSetup` starts is the system user, and is only lent. DJI's own USB
-    /// debugging is root, and stays on until the controller restarts. OpenKatmai runs the same replacement for its own apps, and
-    /// that isn't ours to end. It listens on a network port, which `ControllerSetup` closes.
-    public let isLent: Bool
 
-    /// Nil while access is off. `agent` is App/Agent/agent.so.
+    /// Nil while access is off. `agent` is App/Agent/agent.so. Groundline Link lets this in as root, and OpenKatmai as the system
+    /// user, which may do all of it too.
     public init?(_ transport: any BulkTransport, agent: Data) throws {
         guard let shell = try ADBSession(transport) else { return nil }
-        let answers = try shell.shell("id -u; getprop ro.product.device; getprop service.adb.tcp.port").split(separator: "\n")
-        guard answers.count >= 2, ["0", "1000"].contains(answers[0]), answers[1] == "rc331" else { return nil }
-        isLent = answers[0] == "1000" && answers.count == 2
+        guard ["0\nrc331", "1000\nrc331"].contains(try shell.shell("id -u; getprop ro.product.device")) else { return nil }
         self.shell = shell
         self.agent = agent
     }
@@ -67,17 +62,21 @@ public final class MissionList {
         guard try run(Self.insert(entry, at: date)) else { throw ControllerError.listChanged }
     }
 
-    /// Clears up, and turns access off if it was lent. The controller then goes back to DJI's own USB debugging about a second later,
-    /// which drops both USB connections.
+    /// Clears up, and pairs with Groundline Link the first time. Access stays on.
     ///
     /// DJI Fly reads its list each time it shows it. But a mission that was open keeps its old flight until DJI Fly restarts, and
     /// saving it there would write that back, so changing one needs `restarting`.
     public func finish(restarting: Bool) throws {
-        try shell.shell("rm -rf \(Self.folder)" + (restarting ? "; am force-stop \(Self.app); \(Self.open)" : ""))
-        guard isLent else { return }
-        try shell.shell("""
-            setsid sh -c 'sleep 1; kill $(pidof adbd-r); echo ENDED > \(ControllerSetup.statusPath); setprop ctl.start adbd' </dev/null >/dev/null 2>&1 &
-            """)
+        try clear()
+        if restarting { try shell.shell("am force-stop \(Self.app); \(Self.open)") }
+        try shell.shell(LinkApp.pairing)
+    }
+
+    /// Takes the agent off the controller again.
+    public func clear() throws {
+        guard isPrepared else { return }
+        isPrepared = false
+        try shell.shell("rm -rf \(Self.folder)")
     }
 
     // MARK: Statements
@@ -126,22 +125,24 @@ public final class MissionList {
     // MARK: Running them
 
     private static let open = "monkey -p \(app) -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1"
+    /// Android hides DJI Fly from the system user's `pidof`, so this asks Android itself. One that is still starting has the number 0.
+    private static let isOpen = "dumpsys activity processes \(app) | grep -E ' [1-9][0-9]*:\(app)/' >/dev/null"
     /// Named by what is in it, so a file DJI Fly already has loaded is never written over.
     private var library: String { "\(Self.folder)/\(SHA256.hash(data: agent).prefix(4).map { String(format: "%02x", $0) }.joined()).so" }
 
     private func prepare() throws {
         guard !isPrepared else { return }
+        isPrepared = true
         try shell.shell("""
             mkdir -p \(Self.folder) && chmod 755 \(Self.folder) || exit 1
             [ -f \(library) ] || { echo \(agent.base64EncodedString()) | base64 -d > \(library) && chmod 644 \(library); } || exit 1
-            pidof \(Self.app) >/dev/null && exit
+            \(Self.isOpen) && exit
             \(Self.open)
             tries=0
-            until pidof \(Self.app) >/dev/null || [ $tries -ge 20 ]; do sleep 0.5; tries=$((tries + 1)); done
+            until \(Self.isOpen) || [ $tries -ge 20 ]; do sleep 0.5; tries=$((tries + 1)); done
             sleep 1
-            pidof \(Self.app) >/dev/null
+            \(Self.isOpen)
             """)
-        isPrepared = true
     }
 
     /// Whether the statement changed its one row.

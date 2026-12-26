@@ -4,7 +4,7 @@ import SwiftUI
 /// What the plan asks for and what it comes to, beside the map.
 struct PlanSettings: View {
     let editor: PlanEditor
-    let send: () -> Void
+    let send: (PlannerView.Sending) -> Void
     /// The drone new plans start with.
     @AppStorage("aircraft") private var lastAircraftID = "mini5pro"
     @State private var showsMore = false
@@ -259,7 +259,11 @@ struct PlanSettings: View {
             airspaceMap(plan)
         }
         if trouble?.isBlocking != true {
-            wide(Button(action: send) { filling("Send to Controller") }.buttonStyle(.borderedProminent).disabled(!editor.canSend))
+            VStack(spacing: 8) {
+                wide(Button { send(.byItself) } label: { filling("Send to Controller") }.buttonStyle(.borderedProminent))
+                Button("Choose Missions") { send(.choosing) }.buttonStyle(.plain).foregroundStyle(.secondary)
+            }
+            .disabled(!editor.canSend)
         }
     }
 

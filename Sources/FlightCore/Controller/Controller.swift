@@ -192,7 +192,6 @@ public enum ControllerError: Error, Equatable, LocalizedError {
     case droneOn
     case commandFailed
     case listChanged
-    case downloadMissing(String)
     case noDownloadFolder
     case copyDamaged(String)
     case refused(UInt16)
@@ -210,10 +209,9 @@ public enum ControllerError: Error, Equatable, LocalizedError {
         case .slotLeftEmpty(let backup): "The transfer failed and the old mission could not be put back. It is saved at \(backup.path(percentEncoded: false))."
         case .noAccess: "The controller isn’t letting Groundline add missions."
         case .debuggingBusy: "Another app is using the controller’s USB debugging. Quit Android Studio, or run adb kill-server."
-        case .droneOn: "The drone is on. Turn it off, then send."
+        case .droneOn: "The drone is on. Turn it off, then try again."
         case .commandFailed: "DJI Fly didn’t take it. Open DJI Fly on the controller, then try again."
         case .listChanged: "This version of DJI Fly keeps its missions in a way Groundline doesn’t know. A flight can still replace a saved mission."
-        case .downloadMissing(let name): "\(name) isn’t in that folder, or isn’t the exact file Groundline expects."
         case .noDownloadFolder: "The controller has no Download folder in its own storage."
         case .copyDamaged(let name): "\(name) did not copy correctly. Try again."
         case .refused(let code): "The controller refused the request (\(String(code, radix: 16)))."
