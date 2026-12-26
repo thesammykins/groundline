@@ -1,6 +1,7 @@
 #!/bin/bash
-# Builds Link/build/GroundlineLink.apk for the RC 2. Needs a JDK, and in ANDROID_HOME Android's build-tools and platforms/android-30.
-# Android only updates an app signed with the same key, so keep the one this makes in KEY the first time.
+# Builds Link/GroundlineLink.apk, which the Mac app carries. Needs a JDK, and in ANDROID_HOME Android's build-tools and platforms/android-30.
+# Android only updates an app signed with the same key, so a build with your own can't update the one here. KEY says where yours is, and
+# one is made there if there is none.
 set -euo pipefail
 cd "$(dirname "$0")"
 KEY=${KEY:-$HOME/.groundline-link.p12} PASS=${KEY%.p12}.pass
@@ -11,11 +12,12 @@ if [ ! -f "$KEY" ]; then
         -dname "CN=Groundline Link"
 fi
 rm -rf build; mkdir -p build/classes
-javac --release 11 -classpath "$platform" -d build/classes $(find src -name '*.java')
+"$tools"aapt2 compile --dir res -o build/res.zip
+"$tools"aapt2 link -o build/bare.apk -I "$platform" --manifest AndroidManifest.xml --java build/gen build/res.zip
+javac --release 11 -classpath "$platform" -d build/classes $(find src build/gen -name '*.java')
 "$tools"d8 --release --min-api 30 --lib "$platform" --output build $(find build/classes -name '*.class')
-"$tools"aapt2 link -o build/bare.apk -I "$platform" --manifest AndroidManifest.xml
 (cd build && "$tools"aapt add bare.apk classes.dex >/dev/null)
 "$tools"zipalign -f 4 build/bare.apk build/aligned.apk
-"$tools"apksigner sign --ks "$KEY" --ks-pass file:"$PASS" --out build/GroundlineLink.apk build/aligned.apk
-"$tools"apksigner verify build/GroundlineLink.apk
-ls -l build/GroundlineLink.apk
+"$tools"apksigner sign --v4-signing-enabled false --ks "$KEY" --ks-pass file:"$PASS" --out GroundlineLink.apk build/aligned.apk
+"$tools"apksigner verify GroundlineLink.apk
+ls -l GroundlineLink.apk
