@@ -19,7 +19,7 @@ The app asks where you are flying, then what you are capturing:
 
 ```
 App/build.sh                                     # builds App/build/Groundline.app; needs Xcode, not just its command line tools
-swift run groundline plan site.json flights/     # one KMZ per battery
+swift run groundline plan site.json flights/     # one KMZ per flight
 swift run groundline controller                  # list the missions on a plugged-in DJI RC; changes nothing
 swift run groundline send site.json 1 <mission>  # replace a mission with flight 1
 ```
@@ -36,8 +36,11 @@ with Groundline Link, the app in `Link`. Its APK is on the [releases page](https
   waypoint is up a hill, the climb alone can break the ceiling.
 - **A waypoint's speed lasts until the next waypoint.** The last photo's slow speed would last all the way home, so a point 2 m past it
   speeds the drone up to 10 m/s.
-- **DJI Fly can't resume a mission where it stopped.** Each battery is a mission of its own that starts and ends at take-off. After
+- **DJI Fly can't resume a mission where it stopped.** Each flight is a mission of its own that starts and ends at take-off. After
   landing early, the pilot can set Start Point in DJI Fly to a later waypoint.
+- **A flight isn't a battery.** Flights stop at 150 waypoints, often long before the battery does. `Mission.batteries` puts flights on
+  one battery, in order, while they fit in 21/36 of the time DJI quotes, with a minute between them. `Mission.label` names them for the
+  app and for DJI Fly: B1a and B1b share the first battery, and B2 has the second to itself.
 - **Return to Home flies a straight line**, not the route. `Mission.wayHome` is the line that goes furthest over the ceiling, or over
   the 45 m or 90 m of a zone it crosses. That warns, and doesn't stop the flight.
 - **`Planner.fixes` only offers what it has planned again.** It moves take-off, flies less of a tower that is too

@@ -656,8 +656,8 @@ private final class HandlesView: NSView {
         draw("\(way.height) up", at: middle, size: 12, .white, centred: true)
     }
 
-    /// Every flight at once, because rings or rows on different batteries belong together, with
-    /// the shown battery's in colour and the selected one heavier.
+    /// Every flight at once, because rings or rows on different flights belong together, with
+    /// the shown flight's in colour and the selected one heavier.
     private func drawPasses(around subject: CGPath, _ projection: Projection, _ pen: Pen) {
         let accent = NSColor.controlAccentColor
         pen.context.addPath(subject)

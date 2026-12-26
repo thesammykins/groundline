@@ -20,6 +20,14 @@ public struct Mission: Sendable {
     /// The flying time of all the flights together.
     public var minutes: Double { flights.reduce(0) { $0 + $1.check.minutes } }
 
+    /// What tells a flight from the others, here and in DJI Fly. B1a and B1b share the first battery, and B2 has the second to itself.
+    /// Nil for a plan with one flight.
+    public func label(of flight: Int) -> String? {
+        guard flights.count > 1, let battery = batteries.firstIndex(where: { $0.contains(flight) }) else { return nil }
+        let place = UInt8(flight - batteries[battery].lowerBound)
+        return "B\(battery + 1)" + (batteries[battery].count > 1 ? String(UnicodeScalar(UInt8(ascii: "a") + place)) : "")
+    }
+
     /// The zone that stops this mission and leaves it the least room, on which flights, and whether they are all in it all the way.
     public var closedZone: (zone: Zone, limit: Double, isWhole: Bool, flights: [Int])? {
         func find(_ flight: Flight) -> [(zone: Zone, limit: Double, isWhole: Bool)] {

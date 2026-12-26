@@ -2,13 +2,13 @@ import AppKit
 import FlightCore
 import MapKit
 
-/// The picture DJI Fly shows beside a mission in its list: this battery's route over the satellite map, among the others.
+/// The picture DJI Fly shows beside a mission in its list: this flight's route over the satellite map, among the others.
 @MainActor enum MissionPicture {
     /// The size DJI Fly makes them.
     private static let size = CGSize(width: 1200, height: 900)
 
-    static func make(of flights: [Flight], shown: Int) async -> Data {
-        let routes = flights.map { $0.waypoints.map { MKMapPoint($0.place) } }
+    static func make(of mission: Mission, shown: Int) async -> Data {
+        let routes = mission.flights.map { $0.waypoints.map { MKMapPoint($0.place) } }
         let area = area(around: MKMapRect(around: routes.joined().map(\.coordinate)))
         let map = await satellite(area)
 
@@ -40,9 +40,9 @@ import MapKit
         for index in routes.indices where index != shown { draw(routes[index], .white.withAlphaComponent(0.55), 6) }
         draw(routes[shown], .systemGreen, 13)
 
-        if flights.count > 1 {
+        if let name = mission.label(of: shown) {
             // Top right, because DJI Fly's sync cloud covers the left. The list shows this at 265 pixels wide, less a strip off the top.
-            let label = NSAttributedString(string: "B\(shown + 1)", attributes: [.font: NSFont.systemFont(ofSize: 190, weight: .semibold), .foregroundColor: NSColor.white])
+            let label = NSAttributedString(string: name, attributes: [.font: NSFont.systemFont(ofSize: 190, weight: .semibold), .foregroundColor: NSColor.white])
             let text = label.size(), box = CGRect(x: size.width - text.width - 90, y: size.height - 270, width: text.width + 50, height: 200)
             NSColor.black.withAlphaComponent(0.6).setFill()
             NSBezierPath(roundedRect: box, xRadius: 36, yRadius: 36).fill()

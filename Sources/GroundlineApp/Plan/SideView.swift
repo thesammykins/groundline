@@ -148,7 +148,7 @@ private struct SideScene {
     let subject: any Subject
     let passes: [PassShape]
     let selection: Int?
-    /// The rings or rows on the battery being shown.
+    /// The rings or rows on the flight being shown.
     let shown: Set<Int>
     /// The rings or rows that go somewhere the drone can't.
     let closed: Set<Int>

@@ -161,10 +161,10 @@ final class SendModel {
     /// Whether missions go into DJI Fly's list with a name and a picture, not just a new file.
     var changesList: Bool { access == .on && !hasNewList }
 
-    /// Missions from when this plan took more batteries, by what DJI Fly calls them.
+    /// Missions from when this plan took more flights, by what DJI Fly calls them.
     var leftOver: [String] {
         made.ids.indices.dropFirst(mission.flights.count).compactMap { index in
-            slots?.contains { $0.id == made.ids[index] } == true ? "\(made.name) B\(index + 1)" : nil
+            slots?.contains { $0.id == made.ids[index] } == true ? made.title(of: index) : nil
         }
     }
 
@@ -180,15 +180,15 @@ final class SendModel {
     /// The name of a mission this plan made, or for the flight that made it, what sending does to it.
     func ownName(of slot: Controller.Slot.ID, for flight: Int? = nil) -> String? {
         guard let index = made.ids.firstIndex(of: slot) else { return nil }
-        return index == flight ? "Update Mission" : made.ids.count > 1 ? "\(made.name) B\(index + 1)" : made.name
+        return index == flight ? "Update Mission" : made.title(of: index)
     }
 
     func isOwn(_ slot: Controller.Slot.ID) -> Bool { made.ids.contains(slot) }
     func flight(on slot: Controller.Slot) -> Int? { picks.firstIndex(of: .saved(slot.id)) }
-    /// What the sheet calls a flight, the way DJI Fly's list will.
-    func label(of flight: Int) -> String? { mission.flights.count > 1 ? "B\(flight + 1)" : nil }
     /// What DJI Fly calls a flight's mission, or will.
-    func name(of flight: Int) -> String { SentMissions(name: sent.contains(flight) ? made.name : cleanName).name(of: flight, among: mission.flights.count) }
+    func name(of flight: Int) -> String {
+        sent.contains(flight) && made[flight] != nil ? made.title(of: flight) : SentMissions.title(cleanName, mission.label(of: flight))
+    }
     private var cleanName: String {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         return name.isEmpty ? "Groundline \(plan.mode.rawValue)" : name
@@ -200,7 +200,7 @@ final class SendModel {
     /// in the way.
     func watch() async {
         Task { await lookUpAddress(); nameLimit = .distantPast }
-        Task { for flight in pictures.indices { pictures[flight] = await MissionPicture.make(of: mission.flights, shown: flight) } }
+        Task { for flight in pictures.indices { pictures[flight] = await MissionPicture.make(of: mission, shown: flight) } }
         var secondsOut = 0
         while !Task.isCancelled {
             if ControllerLink.isPluggedIn {
@@ -355,11 +355,10 @@ final class SendModel {
             id = made[flight].flatMap { id in slots?.contains { $0.id == id } == true ? nil : id } ?? UUID().uuidString
         }
         // From here on it is the plan's own.
-        made[flight] = id
-        made.name = cleanName
+        made.put(flight, in: id, named: cleanName, mission.label(of: flight))
         onSent(made)
         var picture = pictures[flight]
-        if picture == nil { picture = await MissionPicture.make(of: mission.flights, shown: flight) }
+        if picture == nil { picture = await MissionPicture.make(of: mission, shown: flight) }
         return .listed(id, name: name(of: flight), picture: picture!, date: date)
     }
 
@@ -383,7 +382,7 @@ final class SendModel {
         } else if isReplacing {
             phase = .failed(error.localizedDescription, isCutOff: true)
         } else {
-            phase = .failed("\(label(of: flight) ?? "This flight") was not sent. \(error.localizedDescription)", isCutOff: false)
+            phase = .failed("\(mission.label(of: flight) ?? "This flight") was not sent. \(error.localizedDescription)", isCutOff: false)
         }
     }
 
@@ -395,14 +394,17 @@ final class SendModel {
     func rename() {
         guard canRename else { return }
         (phase, problem) = (.renaming, nil)
-        let name = cleanName, new = SentMissions(name: name)
+        var new = made
         let entries = sent.sorted().compactMap { flight in
-            made[flight].map { MissionList.Entry(id: $0, name: new.name(of: flight, among: mission.flights.count), flight: mission.flights[flight]) }
+            made[flight].map { id in
+                new.put(flight, in: id, named: cleanName, mission.label(of: flight))
+                return MissionList.Entry(id: id, name: new.title(of: flight), flight: mission.flights[flight])
+            }
         }
-        Task {
+        Task { [new] in
             do {
                 try await link.rename(entries, at: .now)
-                made.name = name
+                made = new
                 onSent(made)
             } catch {
                 (problem, needsReading) = (error.localizedDescription, true)

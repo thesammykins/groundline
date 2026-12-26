@@ -1,7 +1,7 @@
 import FlightCore
 import SwiftUI
 
-/// Plays the flight, picks a battery, and reads out the place under the pointer.
+/// Plays the flight, picks another, and reads out the place under the pointer.
 struct FlightBar: View {
     let editor: PlanEditor
 
@@ -9,36 +9,40 @@ struct FlightBar: View {
         HStack(spacing: 12) {
             Button(editor.isPlaying ? "Stop" : "Play") { editor.isPlaying ? editor.stop() : editor.play() }
                 .disabled(editor.path == nil)
-            if editor.paths.count > 1 { batteries }
-            Spacer()
-            reading
+            if editor.paths.count > 1 { flights }
+            Spacer(minLength: 0)
         }
+        .overlay(alignment: .trailing) { reading }
         .frame(height: 24)
         .font(.callout)
         .padding(EdgeInsets(top: 6, leading: 12, bottom: 10, trailing: 12))
     }
 
-    /// A button for each battery, or arrows once there are too many to fit.
-    @ViewBuilder private var batteries: some View {
+    /// A button for each flight, or arrows once those would leave no room for the reading, which comes and goes.
+    private var flights: some View {
         HStack(spacing: 6) {
-            Text("Battery").foregroundStyle(.secondary)
-            if editor.paths.count < 9 {
-                Picker("Battery", selection: Binding(get: { editor.flight }, set: { editor.showFlight($0) })) {
-                    ForEach(editor.paths.indices, id: \.self) { Text("\($0 + 1)").tag($0) }
+            Text("Flight").foregroundStyle(.secondary)
+            ViewThatFits(in: .horizontal) {
+                Picker("Flight", selection: Binding(get: { editor.flight }, set: { editor.showFlight($0) })) {
+                    ForEach(editor.paths.indices, id: \.self) { Text(name(of: $0)).tag($0) }
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
                 .fixedSize()
-            } else {
-                Button("Previous Battery", systemImage: "chevron.left") { editor.showFlight(editor.flight - 1) }.disabled(editor.flight == 0)
-                Text("\(editor.flight + 1) of \(editor.paths.count)").monospacedDigit().frame(minWidth: 56)
-                Button("Next Battery", systemImage: "chevron.right") { editor.showFlight(editor.flight + 1) }
-                    .disabled(editor.flight == editor.paths.count - 1)
+                .padding(.trailing, 420)
+                HStack(spacing: 6) {
+                    Button("Previous Flight", systemImage: "chevron.left") { editor.showFlight(editor.flight - 1) }.disabled(editor.flight == 0)
+                    Text("\(name(of: editor.flight)), \(editor.flight + 1) of \(editor.paths.count)").monospacedDigit().frame(minWidth: 88)
+                    Button("Next Flight", systemImage: "chevron.right") { editor.showFlight(editor.flight + 1) }
+                        .disabled(editor.flight == editor.paths.count - 1)
+                }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.borderless)
             }
         }
-        .labelStyle(.iconOnly)
-        .buttonStyle(.borderless)
     }
+
+    private func name(of flight: Int) -> String { editor.mission?.label(of: flight) ?? "\(flight + 1)" }
 
     @ViewBuilder private var reading: some View {
         if let path = editor.path, let plan = editor.plan, let cursor = editor.cursor {

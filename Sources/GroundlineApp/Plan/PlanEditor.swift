@@ -57,7 +57,7 @@ final class PlanEditor {
     /// Whether the pilot asked for a newer airspace map and there was none to be had.
     private(set) var couldNotUpdateZones = false
 
-    /// Which flight, and so which battery, is shown.
+    /// Which flight is shown.
     private(set) var flight = 0
     /// The selected corner, stop, ring or row.
     var selection: Int?
@@ -349,7 +349,7 @@ final class PlanEditor {
             default: break
             }
         }
-        // The cross can be on another battery than the one shown.
+        // The cross can be on another flight than the one shown.
         if handle == .crossing { showFlight { $0.photosOnCross > 0 } }
         return result
     }
@@ -490,7 +490,7 @@ final class PlanEditor {
     /// Whether the camera's tilt can be set by pulling a ring or row.
     func canTilt(_ index: Int) -> Bool { passes.indices.contains(index) && passes[index].kind != .top && passes[index].kind.look ?? .down == .down }
 
-    /// Selects a ring or row, and shows the battery that flies it.
+    /// Selects a ring or row, and shows the flight that flies it.
     func selectPass(_ index: Int) {
         selection = index
         showFlight { $0.flies(index) }
@@ -948,7 +948,7 @@ extension FlightPlan {
 }
 
 extension Flight {
-    /// Whether this ring or row is on this battery.
+    /// Whether this ring or row is on this flight.
     func flies(_ pass: Int) -> Bool { waypoints.contains { $0.pass == pass } }
 }
 

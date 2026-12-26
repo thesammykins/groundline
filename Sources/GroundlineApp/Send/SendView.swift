@@ -71,7 +71,7 @@ struct SendView: View {
         return HStack(spacing: 10) {
             thumbnail(index, width: 62)
             VStack(alignment: .leading, spacing: 1) {
-                Text(model.label(of: index) ?? "One flight")
+                Text(model.mission.label(of: index) ?? "One flight")
                 Text(flight.photos.map { "\($0) photos, \(minutes)" } ?? "Video, \(minutes)").font(.callout).foregroundStyle(.secondary)
             }
             .lineLimit(1)
@@ -79,6 +79,13 @@ struct SendView: View {
             Spacer(minLength: 4)
             status(index).font(.callout)
         }
+        .padding(.top, startsBattery(index) ? 14 : 0)
+    }
+
+    /// Whether the pilot swaps batteries before this flight. That only needs showing where some share one.
+    private func startsBattery(_ flight: Int) -> Bool {
+        let mission = model.mission
+        return flight > 0 && mission.batteries.count < mission.flights.count && mission.batteries.contains { $0.lowerBound == flight }
     }
 
     /// The picture as DJI Fly's list crops it.
@@ -108,7 +115,7 @@ struct SendView: View {
         } else if case .sending(index, let step) = model.phase {
             Text(step.title).foregroundStyle(.secondary)
         } else if let slots = model.slots, isChoosing {
-            Picker("Where \(model.label(of: index) ?? "this flight") goes", selection: Binding(
+            Picker("Where \(model.mission.label(of: index) ?? "this flight") goes", selection: Binding(
                 get: { model.picks[index] }, set: { model.choose($0, for: index) })) {
                 if model.takesNew {
                     Text("New Mission").tag(SendModel.Target?.some(.new))
@@ -232,7 +239,7 @@ struct SendView: View {
             if let low = model.mission.lowFlying(model.plan) { Text(low).foregroundStyle(.red) }
         case .controller:
             if let cut = model.cutOff {
-                Text("\(model.label(of: cut.flight) ?? "This flight") was cut off. Plug the controller back in and it carries on."
+                Text("\(model.mission.label(of: cut.flight) ?? "This flight") was cut off. Plug the controller back in and it carries on."
                     + (cut.isReplacing ? " The mission it was replacing is safe on this Mac." : ""))
             } else if model.isPluggedIn {
                 Text("This sends by itself once the controller is ready.")
@@ -260,7 +267,7 @@ struct SendView: View {
             newList
         } else if model.missing > 0 {
             Text(model.missing == 1 ? "Save another mission in DJI Fly to send \(model.picks.count == 1 ? "this flight" : "every flight"). Two points are enough."
-                : "Save \(model.missing) more missions in DJI Fly to send every flight, one for each battery. Two points are enough.")
+                : "Save \(model.missing) more missions in DJI Fly to send every flight, one for each. Two points are enough.")
         } else if model.slots != nil, model.queue.isEmpty, model.sent.isEmpty {
             Text("Pick where \(model.picks.count == 1 ? "this flight" : "each flight") goes.")
         } else if !model.leftOver.isEmpty {

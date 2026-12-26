@@ -5,13 +5,13 @@ DJI Fly has no import. Groundline has two ways round that:
 | | Overwrite saved missions | Add new missions (experimental) |
 | --- | --- | --- |
 | Before the first flight | Nothing | Install one app on the RC 2 |
-| For each plan | Save a two-point mission for each battery, and reopen DJI Fly afterwards | Nothing |
+| For each plan | Save a two-point mission for each flight, and reopen DJI Fly afterwards | Nothing |
 | In DJI Fly's list | The old name and picture | Your name and a picture of the route |
 | What it changes | Files the RC 2 already shares over USB | DJI Fly's private list, with [root access](RC2-ROOT.md) |
 
 ## Overwrite saved missions
 
-1. In DJI Fly, save a few missions with two points each. You need one for each battery a plan takes.
+1. In DJI Fly, save a few missions with two points each. You need one for each flight in a plan.
 2. Plug the RC 2 into your Mac and choose **File Transfer** on its screen.
 3. In Groundline, press **Send to Controller**. It picks the two-point missions by itself, and keeps a copy of what it replaces.
 4. Press **Replace**.
@@ -52,6 +52,9 @@ Press **Send to Controller**. There is nothing to do on the RC 2, and nothing el
   by itself.
 
 If the cable comes out part-way, plug it back in and it carries on.
+
+The names tell you when to swap batteries. B1a and B1b share your first battery, so fly both before you swap. B2 has the second to itself. A
+plan with one flight has just your name for it.
 
 If you send the same plan again, Groundline updates its missions, then restarts DJI Fly so it can't open the old flight. To put flights
 somewhere else, press **Choose Missions** instead. To give them another name, change it at the top of the sheet after they have sent and

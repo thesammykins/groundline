@@ -220,11 +220,16 @@ struct PlanSettings: View {
 
     @ViewBuilder private func results(_ plan: FlightPlan) -> some View {
         if let mission = editor.mission {
-            let flights = mission.flights
+            let flights = mission.flights.count, batteries = count(mission.batteries.count, "battery", "batteries")
+            let photos = mission.camera.capture == .video ? nil : count(mission.flights.reduce(0) { $0 + ($1.photos ?? 0) }, "photo", "photos")
             VStack(alignment: .leading, spacing: 1) {
                 Text(duration(mission.minutes)).font(.system(size: 20))
-                Text(count(flights.count, "battery", "batteries")
-                    + (mission.camera.capture == .video ? ", video" : ", " + count(flights.reduce(0) { $0 + ($1.photos ?? 0) }, "photo", "photos")))
+                if flights == mission.batteries.count {
+                    Text("\(batteries), \(photos ?? "video")")
+                } else {
+                    Text("\(count(flights, "flight")) on \(batteries)")
+                    Text(photos ?? "Video")
+                }
                 Text("\(height(of: mission, plan)) above the ground")
             }
             .monospacedDigit()
@@ -337,9 +342,9 @@ struct PlanSettings: View {
     private func trouble(in plan: FlightPlan) -> (text: String, isBlocking: Bool)? {
         if let problem = editor.problem { return (problem, true) }
         guard let mission = editor.mission else { return nil }
-        func on(_ batteries: [Int]) -> String {
-            let names = batteries.map { String($0 + 1) }.formatted(.list(type: .and))
-            return mission.flights.count > 1 ? " This is on \(batteries.count > 1 ? "batteries" : "battery") \(names)." : ""
+        func on(_ flights: [Int]) -> String {
+            let names = flights.compactMap(mission.label(of:))
+            return names.isEmpty ? "" : " This is on \(names.formatted(.list(type: .and)))."
         }
         if let closed = mission.closedZone {
             var text = FlightIssue.inZone(closed.zone, limit: closed.limit, isWhole: closed.isWhole).summary

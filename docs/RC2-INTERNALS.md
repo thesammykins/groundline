@@ -120,7 +120,7 @@ points, because those are in the row. After a restart, DJI Fly opens the new fli
 ### The picture
 
 DJI Fly's own is a 1200 × 900 JPEG. The list shows it at 265 × 180, so it loses about 42 pixels from the top and the bottom. The
-sync cloud covers the top left, from about x 68 to 213 and y 123 to 223. Groundline puts B1 or B2 at the top right for that reason.
+sync cloud covers the top left, from about x 68 to 213 and y 123 to 223. Groundline puts the flight, such as B1a, at the top right for that reason.
 
 ## Cloud sync
 
