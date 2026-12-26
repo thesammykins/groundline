@@ -154,7 +154,7 @@ extension SiteModel {
     /// `progress` goes from 0 to 1. The tiles that aren't near are never read.
     public static func lidar(_ places: [URL], around middle: Coordinate, reach: Double, on date: Date = .now,
                              progress: @escaping @Sendable (Double) -> Void = { _ in }) async throws -> SiteModel {
-        try await Task.detached(priority: .userInitiated) {
+        let work = Task.detached(priority: .userInitiated) {
             var search = Search(middle: middle, reach: reach, date: date, progress: progress)
             let files = places.flatMap { place -> [URL] in
                 guard (try? place.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else { return [place] }
@@ -167,7 +167,8 @@ extension SiteModel {
                 try search.read(try Data(contentsOf: file, options: .alwaysMapped), named: file.lastPathComponent)
             }
             return try search.model()
-        }.value
+        }
+        return try await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() }
     }
 
     private struct Search {
@@ -231,7 +232,7 @@ extension SiteModel {
             var surveys: [Tile] = []
             for tile in sorted {
                 // One survey can take a few weeks.
-                if let last = surveys.last, (last.surveyed ?? .distantPast).timeIntervalSince(tile.surveyed ?? .distantPast) < 100 * 86_400 {
+                if let last = surveys.last.map({ $0.surveyed ?? .distantPast }), last.timeIntervalSince(tile.surveyed ?? .distantPast) < 100 * 86_400 {
                     surveys[surveys.count - 1].points += tile.points
                     if tile.isGridGuessed { surveys[surveys.count - 1].isGridGuessed = true }
                 } else { surveys.append(tile) }
@@ -242,6 +243,7 @@ extension SiteModel {
         }
 
         func model() throws -> SiteModel {
+            try Task.checkCancellation()
             guard !found.isEmpty else {
                 if isElsewhere { throw PlanError.terrain("That LiDAR is for somewhere else. It doesn’t reach this plan.") }
                 throw PlanError.terrain(skipped.isDisjoint(with: ["tif", "tiff", "asc", "xyz"]) ? "There is no LiDAR in there. Add the file ELVIS sent."
