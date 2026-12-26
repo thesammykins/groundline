@@ -19,6 +19,8 @@ public struct FlightRecord: Sendable, Codable {
         }
 
         public let number: Int
+        /// "walls" or "roof edges" for close-ups, which are numbered on from the rings.
+        public let closeUp: String?
         /// The camera's tilt halfway along: -90 is straight down.
         public let tilt: Double
         public let starts: Spot
@@ -74,7 +76,7 @@ public struct FlightRecord: Sendable, Codable {
         isVideo = footage.isVideo
         legs = course.legs.indices.map { index in
             let leg = course.legs[index], here = shots.filter { $0.leg == index }
-            return Leg(number: leg.number, tilt: course.node(at: (leg.along.lowerBound + leg.along.upperBound) / 2).tilt.rounded(), starts: spot(at: leg.along.lowerBound),
+            return Leg(number: leg.number, closeUp: leg.closeUp == nil ? nil : course.name(of: index).lowercased(), tilt: course.node(at: (leg.along.lowerBound + leg.along.upperBound) / 2).tilt.rounded(), starts: spot(at: leg.along.lowerBound),
                        clips: footage.clips(of: index).map { .init(file: name($0.file), from: ($0.from * 10).rounded() / 10, to: ($0.to * 10).rounded() / 10) },
                        photosPlanned: leg.photos, photosTaken: footage.isVideo ? 0 : here.count,
                        missing: footage.gaps.filter { $0.leg == index }.map {

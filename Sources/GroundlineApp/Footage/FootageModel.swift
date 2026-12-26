@@ -216,7 +216,15 @@ extension FootageModel {
     /// "rings 1 to 5".
     private func names(of legs: [Int]) -> String {
         guard course.noun != "route", !legs.isEmpty else { return course.noun == "route" ? "route" : "between \(course.noun)s" }
-        let numbers = Set(legs.map { course.legs[$0].number }).sorted()
+        let numbers = Set(legs.filter { course.legs[$0].closeUp == nil }.map { course.legs[$0].number }).sorted()
+        // A pass split over two flights is still one.
+        var closeUps: [String] = []
+        for name in legs.filter({ course.legs[$0].closeUp != nil }).map({ course.name(of: $0).lowercased() }) where !closeUps.contains(name) { closeUps.append(name) }
+        let rings = numbers.isEmpty ? [] : [numbered(numbers)]
+        return (rings + closeUps).formatted(.list(type: .and))
+    }
+
+    private func numbered(_ numbers: [Int]) -> String {
         guard numbers.count > 1 else { return "\(course.noun) \(numbers[0])" }
         var runs: [ClosedRange<Int>] = []
         for number in numbers {
@@ -236,47 +244,51 @@ extension FootageModel {
     private func filmGap(_ footage: Footage) -> String? {
         let gaps = footage.gaps, whole = gaps.filter { $0.along == course.legs[$0.leg].along }.map(\.leg)
         guard let worst = gaps.filter({ !whole.contains($0.leg) }).max(by: { part($0) < part($1) }) else {
-            return whole.isEmpty ? nil : "\(names(of: whole).capitalizedFirst) \(whole.count > 1 ? "aren’t" : "isn’t") in the video."
+            return whole.isEmpty ? nil : "\(names(of: whole).capitalizedFirst) \(isMany(whole) ? "aren’t" : "isn’t") in the video."
         }
-        let leg = course.legs[worst.leg], name = course.name(of: worst.leg).lowercased(), missing = "\(amount(part(worst))) of \(noun(worst.leg)) is missing"
+        let leg = course.legs[worst.leg], name = spoken(worst.leg), missing = "\(amount(part(worst))) of \(noun(worst.leg)) \(isMany([worst.leg]) ? "are" : "is") missing"
         let isStart = worst.along.lowerBound == leg.along.lowerBound, isEnd = worst.along.upperBound == leg.along.upperBound
         // Everything before a late start is missing too, and everything after an early end.
         let isLate = isStart && !footage.clips(of: worst.leg).isEmpty && footage.clips(of: worst.leg).contains { $0.from < 1 }
         var text = if isLate { "The video starts partway \(way) \(name), so \(missing)." } else if isEnd { "The video stops partway \(way) \(name), so \(missing)." } else { "\(missing.capitalizedFirst.replacingOccurrences(of: noun(worst.leg), with: name))." }
-        if !whole.isEmpty { text += " \(names(of: whole).capitalizedFirst) \(whole.count > 1 ? "aren’t" : "isn’t") in it at all." }
+        if !whole.isEmpty { text += " \(names(of: whole).capitalizedFirst) \(isMany(whole) ? "aren’t" : "isn’t") in it at all." }
         return text
     }
 
     private func photoGap(_ footage: Footage) -> String? {
         let gaps = footage.gaps
         guard let worst = gaps.max(by: { $0.photos! < $1.photos! }), let photos = worst.photos else { return nil }
-        let all = gaps.reduce(0) { $0 + $1.photos! }, name = course.name(of: worst.leg)
+        let all = gaps.reduce(0) { $0 + $1.photos! }, name = spoken(worst.leg), it = isMany([worst.leg]) ? "them" : "it"
         if photos == course.legs[worst.leg].photos, gaps.count > 1 || photos > 1 {
             let whole = gaps.filter { $0.photos == course.legs[$0.leg].photos }.map(\.leg)
             let rest = all - whole.reduce(0) { $0 + course.legs[$1].photos }
-            return "\(names(of: whole).capitalizedFirst) \(whole.count > 1 ? "have" : "has") no photos." + (rest > 0 ? " \(count(rest, "more photo")) \(rest == 1 ? "is" : "are") missing." : "")
+            return "\(names(of: whole).capitalizedFirst) \(isMany(whole) ? "have" : "has") no photos." + (rest > 0 ? " \(count(rest, "more photo")) \(rest == 1 ? "is" : "are") missing." : "")
         }
-        if photos == 1 { return "\(count(all, "photo")) \(all == 1 ? "is" : "are") missing\(all == 1 ? " on \(name.lowercased())" : ", all apart from each other")." }
+        if photos == 1 { return "\(count(all, "photo")) \(all == 1 ? "is" : "are") missing\(all == 1 ? " on \(name)" : ", all apart from each other")." }
         let size = worst.along.upperBound - worst.along.lowerBound, leg = course.legs[worst.leg]
-        let about = course.noun == "ring" ? "\(Int((size / leg.length * 360).rounded()))°" : metres(size)
-        return all == photos ? "\(name) is missing \(photos) photos in a row, about \(about) of it."
-            : "\(all) photos are missing, \(photos) of them in a row on \(name.lowercased()), about \(about) of it."
+        let about = course.noun == "ring" && leg.closeUp == nil ? "\(Int((size / leg.length * 360).rounded()))°" : metres(size)
+        return all == photos ? "\(name.capitalizedFirst) \(isMany([worst.leg]) ? "are" : "is") missing \(photos) photos in a row, about \(about) of \(it)."
+            : "\(all) photos are missing, \(photos) of them in a row on \(name), about \(about) of \(it)."
     }
 
     /// Frames too far apart for a splat to join up.
     private var spread: String? {
         if course.noun == "ring" {
-            let apart = course.legs.indices.map { 360 / Double(footage?.frames(on: $0, share) ?? 1) }.max() ?? 0
-            return apart > 15 ? "The frames are \(Int(apart.rounded()))° apart, and more than about 10° can leave holes in a splat." : nil
+            let apart = course.legs.indices.filter { course.legs[$0].closeUp == nil }.map { 360 / Double(footage?.frames(on: $0, share) ?? 1) }.max() ?? 0
+            if apart > 15 { return "The frames are \(Int(apart.rounded()))° apart, and more than about 10° can leave holes in a splat." }
         }
-        let shared = course.legs.indices.compactMap { index in
+        let shared = course.legs.indices.filter { course.noun != "ring" || course.legs[$0].closeUp != nil }.compactMap { index in
             course.legs[index].covers.map { 1 - course.legs[index].length / Double(footage?.frames(on: index, share) ?? 1) / max($0, 0.1) }
         }.min() ?? 1
         return shared < 0.6 ? "The frames share \(max(0, shared).formatted(.percent.precision(.fractionLength(0)))) of what they show, and less than about 60% can leave holes in a splat." : nil
     }
 
     private var way: String { course.noun == "ring" ? "round" : "along" }
-    private func noun(_ leg: Int) -> String { course.noun == "route" ? "it" : "that \(course.noun)" }
+    private func noun(_ leg: Int) -> String { course.noun == "route" ? "it" : course.legs[leg].closeUp == nil ? "that \(course.noun)" : "them" }
+    /// "ring 3" or "the walls".
+    private func spoken(_ leg: Int) -> String { (course.legs[leg].closeUp == nil ? "" : "the ") + course.name(of: leg).lowercased() }
+    /// Whether what these are called takes "are". Walls and roof edges do by themselves.
+    private func isMany(_ legs: [Int]) -> Bool { legs.count > 1 || legs.contains { course.legs[$0].closeUp != nil } }
     private func part(_ gap: Footage.Gap) -> Double { (gap.along.upperBound - gap.along.lowerBound) / course.legs[gap.leg].length }
 
     private func amount(_ part: Double) -> String {

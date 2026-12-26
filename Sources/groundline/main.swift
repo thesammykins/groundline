@@ -22,7 +22,7 @@ func load(_ path: String) async throws -> (FlightPlan, Mission, ZoneMap?, Elevat
     if zones == nil, let airspace = try? await AirspaceStore(file: support.appending(path: "Airspace.json")).airspace() {
         zones = await .near([plan.takeOff] + plan.places, in: airspace)
     }
-    return (plan, try Planner.mission(for: plan, over: grid, avoiding: zones), zones, grid)
+    return (plan, try Planner.mission(for: plan, over: grid, avoiding: zones), zones, grid.fitted(to: plan))
 }
 
 func controller() throws -> Controller {
@@ -46,6 +46,11 @@ do {
             print(String(format: "%d: tilt %.0f°, %.0f m away, %.0f m out, %.0f m up, %.1f cm per pixel, %.1f m/s, %d photos",
                          index + 1, pass.tilt, pass.distance, pass.out, pass.height, pass.pixel * 100, pass.speed, pass.photos))
         }
+        for (index, pass) in (mission.closeUps?.passes ?? []).enumerated() {
+            let heights = pass.spots.map { $0.height - $0.ground }
+            print("\(plan.passes.count + index + 1): close-ups of the \(pass.kind == .roof ? "roof's edges" : "walls"), \(m(heights.min() ?? 0)) to \(m(heights.max() ?? 0)) up, \(pass.spots.count(where: \.takesPhoto)) photos")
+        }
+        if let problem = mission.closeUpProblem { print("no close-ups: \(problem.localizedDescription)") }
         let camera = mission.camera
         print("set in DJI Fly: \(camera.lens.zoom.formatted())x (\(camera.lens.id) mm), \(camera.capture.rawValue)"
             + (camera.capture == .video ? "" : ", \(camera.photo.megapixels) MP")

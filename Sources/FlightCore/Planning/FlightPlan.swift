@@ -111,6 +111,7 @@ public struct Limits: Sendable, Codable, Equatable {
 
     /// The lowest a leg may get above the ground.
     public func lowest(from a: Waypoint, to b: Waypoint, over source: ElevationSource) -> Double {
+        if a.isClose || b.isClose { return CloseUps.overGround }
         if a.pass != nil, b.pass != nil { return source.passClearance }
         // Straight down beside a pass's first point, or up from its last.
         guard a.pass != nil || b.pass != nil else { return clearance }
@@ -277,6 +278,8 @@ public struct Orbit: Subject, Codable, Equatable {
     public var photosPerRing: Int
     public var lens: Lens.ID
     public var capture: Capture
+    /// Flown after the rings.
+    public var closeUps: CloseUps?
 
     public init(centre: Coordinate, size: Double = 10, height: Double = 7,
                 rings: [Ring] = [.init(tilt: -10), .init(tilt: -30), .init(tilt: -50), .init(tilt: -75), .init(tilt: -40, spread: 2.2)],

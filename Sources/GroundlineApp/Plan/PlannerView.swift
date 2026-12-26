@@ -10,6 +10,8 @@ struct PlannerView: View {
     @State private var sending: Sending?
     /// What came back from the flight, while the pilot is looking at it.
     @State private var footage: FootageModel?
+    /// A building's close-ups, while the pilot is setting them.
+    @State private var closeUps: CloseUpModel?
     /// Where a new plan's map was sent, until the plan keeps the name.
     @State private var place: String?
     @State private var isSearching = true
@@ -32,10 +34,10 @@ struct PlannerView: View {
         let facing: Double
     }
 
-    private static let settingsWidth = 256.0
+    static let settingsWidth = 256.0
 
     var body: some View {
-        let isFromSide = editor.plan?.route.subject != nil, isPlanned = editor.plan != nil
+        let isFromSide = editor.plan?.route.subject != nil, isPlanned = editor.plan != nil, isCovered = footage != nil || closeUps != nil
         GeometryReader { space in
             HStack(spacing: 0) {
                 VStack(spacing: 0) {
@@ -50,26 +52,32 @@ struct PlannerView: View {
                     if isPlanned, !isFromSide { ProfileView(editor: editor).frame(height: 150).padding(.top, 10) }
                     if isPlanned { FlightBar(editor: editor) }
                 }
-                if isPlanned { PlanSettings(editor: editor, send: send, addFootage: addFootage).frame(width: Self.settingsWidth) }
+                if isPlanned { PlanSettings(editor: editor, send: send, addFootage: addFootage, showCloseUps: showCloseUps).frame(width: Self.settingsWidth) }
             }
         }
-        .accessibilityHidden(footage != nil)
-        .overlay { if let footage { FootageView(model: footage, width: Self.settingsWidth) } }
+        .accessibilityHidden(isCovered)
+        .overlay {
+            if let footage { FootageView(model: footage, width: Self.settingsWidth) } else if let closeUps {
+                CloseUpView(model: closeUps, width: Self.settingsWidth, done: hideCloseUps)
+            }
+        }
         .frame(minWidth: 900, minHeight: 640)
         .toolbar {
-            if footage != nil {
+            if isCovered {
                 ToolbarItem(placement: .navigation) {
-                    Button("Back to Plan", systemImage: "chevron.left", action: closeFootage).help("Back to Plan")
+                    Button("Back to Plan", systemImage: "chevron.left") { footage == nil ? hideCloseUps() : closeFootage() }.help("Back to Plan")
                 }
             } else if isPlanned || !isSearching {
                 ToolbarItem(placement: .navigation) {
                     Button("Find a Place", systemImage: "magnifyingglass", action: findPlace).help("Find a Place")
                 }
             }
-            if isPlanned, footage == nil {
+            if isPlanned, !isCovered {
                 ToolbarItem(placement: .principal) {
                     SubjectPicker(size: .toolbar, selection: editor.mode, pick: editor.setMode)
                 }
+            }
+            if isPlanned, footage == nil {
                 ToolbarItem(placement: .primaryAction) {
                     Button("Undo") { undoManager?.undo() }.disabled(!canUndo)
                 }
@@ -103,7 +111,11 @@ struct PlannerView: View {
             if let takeOff, !camera.shows(takeOff) { showPlan() }
         }
         .onReceive(Self.undoChanges) { _ in canUndo = undoManager?.canUndo ?? false }
-        .onDisappear { footage?.close() }
+        .onChange(of: editor.mode) { hideCloseUps() }
+        .onDisappear {
+            footage?.close()
+            closeUps?.close()
+        }
     }
 
     /// OpenAIP's licence asks for its name and a link wherever its zones are shown. The rest are in About Groundline.
@@ -158,6 +170,16 @@ struct PlannerView: View {
             model.add(places)
             footage = model
         }
+    }
+
+    private func showCloseUps() {
+        editor.stop()
+        closeUps = CloseUpModel(editor)
+    }
+
+    private func hideCloseUps() {
+        closeUps?.close()
+        closeUps = nil
     }
 
     private func closeFootage() {

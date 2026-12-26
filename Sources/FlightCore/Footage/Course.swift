@@ -6,6 +6,8 @@ public struct Course: Sendable {
     public struct Leg: Sendable {
         /// From 1, the way the plan numbers them.
         public let number: Int
+        /// What close-ups are of. Nil for the plan's own rings, rows and lines.
+        public let closeUp: CloseUpPass.Kind?
         public let flight: Int
         /// Metres along the course.
         public let along: ClosedRange<Double>
@@ -48,7 +50,8 @@ public struct Course: Sendable {
     let flights: [Range<Int>]
 
     public init(_ plan: FlightPlan, _ mission: Mission, over ground: ElevationGrid) {
-        let frame = LocalFrame(origin: plan.takeOff), passes = plan.passes
+        let frame = LocalFrame(origin: plan.takeOff), passes = plan.passes, closeUps = mission.closeUps?.passes ?? []
+        let spacing = (plan.route.subject as? Orbit)?.closeUps.flatMap { wanted in (try? plan.camera().1).map(wanted.spacing) }
         let noun: String, middle: Point?
         switch plan.route {
         case .orbit(let orbit): (noun, middle) = ("ring", frame.point(orbit.centre))
@@ -71,7 +74,12 @@ public struct Course: Sendable {
                 guard let leg = open, along > leg.along else { return }
                 let length = along - leg.along, planned = photos.filter { $0 >= leg.along - 0.01 && $0 <= along + 0.01 }
                 let count: Int, frames: Int, covers: Double?
-                if passes.indices.contains(leg.key), plan.route.subject != nil {
+                let close = closeUps.indices.contains(leg.key - passes.count) && plan.route.subject != nil ? closeUps[leg.key - passes.count] : nil
+                if let close, let spacing {
+                    count = planned.isEmpty ? close.spots.count : planned.count
+                    // A video frame every time a photo would be taken.
+                    covers = spacing * 5
+                } else if passes.indices.contains(leg.key), plan.route.subject != nil {
                     // A row split over two flights shares its photos.
                     let whole = mission.flights.reduce(0) { $0 + Self.length(of: leg.key, in: $1, frame) }
                     let share = noun == "row" ? min(1, length / max(whole, 1)) : 1
@@ -88,7 +96,7 @@ public struct Course: Sendable {
                 }
                 // Every frame sees four fifths of what the last one did.
                 frames = covers.map { max(2, Int((length / max($0 * 0.2, 0.5)).rounded(.up))) } ?? count
-                legs.append(Leg(number: plan.route.subject == nil ? legs.count + 1 : leg.key + 1, flight: index, along: leg.along...along,
+                legs.append(Leg(number: plan.route.subject == nil ? legs.count + 1 : leg.key + 1, closeUp: close?.kind, flight: index, along: leg.along...along,
                                 photos: max(count, 0), planned: planned, frames: frames, covers: covers))
             }
             for i in first...last {
@@ -98,7 +106,7 @@ public struct Course: Sendable {
                     close()
                     open = key.map { ($0, along, seconds, a.aboveGround) }
                 }
-                let path = if let middle, key != nil { Self.arc(from, to, around: middle) } else { Self.line(from, to) }
+                let path = if let middle, key != nil, !a.isClose { Self.arc(from, to, around: middle) } else { Self.line(from, to) }
                 let flying = FlightCheck.seconds(from: a, to: b, over: from.distance(to: to))
                 for step in 0..<path.count {
                     let t = path.count > 1 ? Double(step) / Double(path.count - 1) : 0
@@ -198,5 +206,8 @@ public struct Course: Sendable {
     }
 
     /// "Ring 3".
-    public func name(of leg: Int) -> String { noun == "route" ? "Route" : "\(noun.capitalized) \(legs[leg].number)" }
+    public func name(of leg: Int) -> String {
+        if let closeUp = legs[leg].closeUp { return closeUp == .roof ? "Roof edges" : "Walls" }
+        return noun == "route" ? "Route" : "\(noun.capitalized) \(legs[leg].number)"
+    }
 }

@@ -1,11 +1,20 @@
 import FlightCore
 import SwiftUI
 
+extension View {
+    /// The same width with or without a scroll bar, which goes in the margin. A picture that got smaller to make room for one could
+    /// then fit without it, and the two would take turns for ever.
+    func besideScrollBar() -> some View {
+        frame(width: PlannerView.settingsWidth - 32).padding([.vertical, .leading], 16).frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
 /// What the plan asks for and what it comes to, beside the map.
 struct PlanSettings: View {
     let editor: PlanEditor
     let send: (PlannerView.Sending) -> Void
     let addFootage: () -> Void
+    let showCloseUps: () -> Void
     /// The drone new plans start with.
     @AppStorage("aircraft") private var lastAircraftID = "mini5pro"
     @State private var showsMore = false
@@ -18,6 +27,13 @@ struct PlanSettings: View {
                         camera(plan)
                         shape(plan.route)
                         if let detail = editor.detail { self.detail(detail) }
+                        if editor.mode == .orbit {
+                            HStack {
+                                Text("Close-ups").foregroundStyle(.secondary)
+                                Spacer()
+                                Button(editor.closeUps.map { "\(metres($0.distance)) Away" } ?? "Add") { showCloseUps() }
+                            }
+                        }
                         Button(showsMore ? "Fewer Settings" : "More Settings") { showsMore.toggle() }
                             .buttonStyle(.plain)
                             .foregroundStyle(.secondary)
@@ -26,7 +42,7 @@ struct PlanSettings: View {
                             limits(plan.limits)
                         }
                     }
-                    .padding(16)
+                    .besideScrollBar()
                 }
                 .scrollBounceBehavior(.basedOnSize)
                 // Never scrolls away, so why a plan is blocked is always in sight.
@@ -235,7 +251,7 @@ struct PlanSettings: View {
             }
             .monospacedDigit()
         }
-        let trouble = trouble(in: plan)
+        let trouble = editor.trouble
         if editor.isLoadingGround {
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
@@ -341,39 +357,6 @@ struct PlanSettings: View {
         return low == high ? low : "\(low.dropLast(2)) to \(high)"
     }
 
-    /// What is wrong with the plan, in the pilot's words, and whether it stops the plan being sent.
-    private func trouble(in plan: FlightPlan) -> (text: String, isBlocking: Bool)? {
-        if let problem = editor.problem { return (problem, true) }
-        guard let mission = editor.mission else { return nil }
-        func on(_ flights: [Int]) -> String {
-            let names = flights.compactMap(mission.label(of:))
-            return names.isEmpty ? "" : " This is on \(names.formatted(.list(type: .and)))."
-        }
-        if let closed = mission.closedZone {
-            var text = FlightIssue.inZone(closed.zone, limit: closed.limit, isWhole: closed.isWhole).summary
-            if closed.flights.count < mission.flights.count { text += on(closed.flights) }
-            // Otherwise a plan a little under the limit is stopped for being over it.
-            if closed.limit > 0, mission.elevation == .radar30m {
-                let margin = mission.elevation.margin
-                text += " Ground heights here can be \(metres(margin)) out, so plan under \(metres(closed.limit - margin))."
-            }
-            if case .clearance = editor.fixes?.first?.kind { text += " Your \(metres(plan.limits.clearance)) clearance is too close to that." }
-            return (text, true)
-        }
-        let blocked = mission.flights.indices.filter { !mission.flights[$0].check.blocking.isEmpty }
-        if let first = blocked.first, let issue = mission.flights[first].check.blocking.first {
-            if case .belowTakeOff = issue { return (issue.summary, true) }
-            if case .aboveCeiling(_, let limit, _) = issue, case .tower = plan.route, let top = editor.passes.map(\.height).max(), top > limit {
-                return ("The top ring would be \(metres(top.rounded(.up))) above the ground. The limit here is \(metres(limit)).", true)
-            }
-            return (issue.summary + on(blocked), true)
-        }
-        guard let way = mission.wayHome, way.isOver else { return nil }
-        var text = "Flying straight home would take the drone \(way.height) above the ground. \(way.rule)"
-        if case .clearance = editor.fixes?.first?.kind { text += " It can’t stay under that with \(metres(plan.limits.clearance)) clearance." }
-        return (text, false)
-    }
-
     // MARK: Pieces
 
     private func filling(_ title: String) -> some View { Text(title).frame(maxWidth: .infinity) }
@@ -450,6 +433,45 @@ struct PlanSettings: View {
     }
 }
 
+extension PlanEditor {
+    /// What is wrong with the plan, in the pilot's words, and whether it stops the plan being sent.
+    var trouble: (text: String, isBlocking: Bool)? {
+        if let problem { return (problem, true) }
+        guard let plan, let mission else { return nil }
+        func on(_ flights: [Int]) -> String {
+            let names = flights.compactMap(mission.label(of:))
+            return names.isEmpty ? "" : " This is on \(names.formatted(.list(type: .and)))."
+        }
+        if let closed = mission.closedZone {
+            var text = FlightIssue.inZone(closed.zone, limit: closed.limit, isWhole: closed.isWhole).summary
+            if closed.flights.count < mission.flights.count { text += on(closed.flights) }
+            // Otherwise a plan a little under the limit is stopped for being over it.
+            if closed.limit > 0, mission.elevation == .radar30m {
+                let margin = mission.elevation.margin
+                text += " Ground heights here can be \(metres(margin)) out, so plan under \(metres(closed.limit - margin))."
+            }
+            if case .clearance = fixes?.first?.kind { text += " Your \(metres(plan.limits.clearance)) clearance is too close to that." }
+            return (text, true)
+        }
+        if let problem = mission.closeUpProblem { return (problem.localizedDescription, true) }
+        let blocked = mission.flights.indices.filter { !mission.flights[$0].check.blocking.isEmpty }
+        if let first = blocked.first, let issue = mission.flights[first].check.blocking.first {
+            switch issue {
+            case .belowTakeOff, .takeOffCovered: return (issue.summary, true)
+            default: break
+            }
+            if case .aboveCeiling(_, let limit, _) = issue, case .tower = plan.route, let top = passes.map(\.height).max(), top > limit {
+                return ("The top ring would be \(metres(top.rounded(.up))) above the ground. The limit here is \(metres(limit)).", true)
+            }
+            return (issue.summary + on(blocked), true)
+        }
+        guard let way = mission.wayHome, way.isOver else { return nil }
+        var text = "Flying straight home would take the drone \(way.height) above the ground. \(way.rule)"
+        if case .clearance = fixes?.first?.kind { text += " It can’t stay under that with \(metres(plan.limits.clearance)) clearance." }
+        return (text, false)
+    }
+}
+
 /// A back garden as one of the plan's photos would show it, because centimetres per pixel mean little by themselves.
 private struct DetailPicture: View {
     /// What one pixel covers, in metres.
@@ -497,12 +519,15 @@ extension Mission {
         if plan.route.subject == nil, let lowest = flights.map(\.check.lowestAboveGround).min(), min(lowest, lowestWayHome.rounded()) < usual {
             return "\(lowest < usual ? "This flight goes" : "Return to Home can go") below \(metres(usual)). Check for trees, buildings and wires."
         }
-        let clearance = plan.limits.clearance, name = plan.route.passName.capitalized
-        let low = Set(flights.flatMap(\.waypoints).filter { $0.aboveGround < clearance }.compactMap(\.pass)).sorted().map { $0 + 1 }
-        guard let first = low.first, let last = low.last else { return nil }
-        let isRun = low.count > 2 && last - first == low.count - 1
-        let passes = isRun ? "\(name)s \(first) to \(last) fly" : low.count > 1 ? "\(name)s \(low.map(String.init).formatted(.list(type: .and))) fly" : "\(name) \(first) flies"
+        let clearance = plan.limits.clearance, name = plan.route.passName.capitalized, rings = plan.passes.count
+        let low = Set(flights.flatMap(\.waypoints).filter { $0.aboveGround < clearance && !$0.isClose }.compactMap(\.pass)).filter { $0 < rings }.sorted().map { $0 + 1 }
+        let isRun = low.count > 2 && low[low.count - 1] - low[0] == low.count - 1
+        let passes = low.isEmpty ? "" : isRun ? "\(name)s \(low[0]) to \(low[low.count - 1])" : low.count > 1 ? "\(name)s \(low.map(String.init).formatted(.list(type: .and)))" : "\(name) \(low[0])"
+        if closeUps?.passes.isEmpty == false {
+            return "\(low.isEmpty ? "Close-ups" : "\(passes)\(low.count > 1 && !isRun ? "," : "") and the close-ups") fly below \(metres(clearance)). LiDAR can miss wires and anything new, so check for both."
+        }
+        guard !low.isEmpty else { return nil }
         let dangers = if case .tower = plan.route { "trees, buildings, wires and guy ropes" } else { "trees, buildings and wires" }
-        return "\(passes) below \(metres(clearance)). Check for \(dangers)."
+        return "\(passes) \(low.count > 1 ? "fly" : "flies") below \(metres(clearance)). Check for \(dangers)."
     }
 }

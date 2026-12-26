@@ -29,7 +29,7 @@ public struct FlightCheck: Sendable {
     /// DJI Fly holds 200, but pilots report the RC 2 freezing on missions of 100 to 200.
     static let waypointLimit = 150
 
-    init(_ waypoints: [Waypoint], takeOff: Coordinate, elevation: ElevationGrid, limits: Limits, plannedMinutes: Double) {
+    init(_ waypoints: [Waypoint], takeOff: Coordinate, elevation: ElevationGrid, obstacles: Obstacles?, limits: Limits, plannedMinutes: Double) {
         let frame = LocalFrame(origin: takeOff)
         guard let home = elevation.ground(at: takeOff), let first = waypoints.first, let last = waypoints.last else {
             blocking = [.noGroundData(waypoint: 0)]
@@ -37,7 +37,7 @@ public struct FlightCheck: Sendable {
         }
         let ceiling = limits.ceiling - elevation.source.margin
         var highest: (Double, Int)?, missing: Int?
-        var lowest: (height: Double, limit: Double, at: Int)?
+        var lowest: (height: Double, limit: Double, at: Int)?, closest: (away: Double, height: Double, at: Int)?
 
         func record(_ aboveGround: Double, _ index: Int, limit: Double) {
             if aboveGround > highestAboveGround { highestAboveGround = aboveGround; highest = (aboveGround, index) }
@@ -60,15 +60,17 @@ public struct FlightCheck: Sendable {
             let next = waypoints[index + 1]
             let there = frame.point(next.place)
             let length = here.distance(to: there)
-            let steps = max(1, Int(length.rounded(.up)))
+            let steps = max(1, Int((waypoint.isClose || next.isClose ? length * 2 : length).rounded(.up)))
             let limit = limits.lowest(from: waypoint, to: next, over: elevation.source)
             for step in 0...steps {
                 let t = Double(step) / Double(steps)
-                guard let ground = elevation.ground(at: frame.coordinate(here + (there - here) * t)) else {
+                let point = here + (there - here) * t, up = waypoint.height + (next.height - waypoint.height) * t
+                if let near = obstacles?.nearest(to: point, up: up), near.away < closest?.away ?? .infinity { closest = (near.away, near.height, index) }
+                guard let ground = elevation.ground(at: frame.coordinate(point)) else {
                     missing = missing ?? index
                     continue
                 }
-                record(waypoint.height + (next.height - waypoint.height) * t + home - ground, index, limit: limit)
+                record(up + home - ground, index, limit: limit)
             }
             distance += hypot(length, next.height - waypoint.height)
             seconds += Self.seconds(from: waypoint, to: next, over: length)
@@ -81,6 +83,7 @@ public struct FlightCheck: Sendable {
             for step in 0...steps {
                 let place = frame.coordinate(from * (Double(step) / Double(steps)))
                 if let ground = elevation.ground(at: place) { returnHeight = max(returnHeight, ground - home + limits.clearance) }
+                if let clear = obstacles?.lowest(at: from * (Double(step) / Double(steps))) { returnHeight = max(returnHeight, clear) }
             }
         }
         returnHeight = returnHeight.rounded(.up)
@@ -95,12 +98,17 @@ public struct FlightCheck: Sendable {
             }
         }
 
+        // First, because every other height is measured from there.
+        if let height = obstacles?.overTakeOff { blocking.append(.takeOffCovered(height)) }
         if let missing { blocking.append(.noGroundData(waypoint: missing)) }
         if let (height, at) = highest, height > ceiling + 0.05 {
             blocking.append(.aboveCeiling(height, limit: ceiling, waypoint: at))
         }
         if let lowest, lowest.height < lowest.limit - 0.05 {
             blocking.append(.belowClearance(lowest.height, limit: lowest.limit, waypoint: lowest.at))
+        }
+        if let closest, closest.away < CloseUps.clearance - 0.1 {
+            blocking.append(.tooClose(closest.away, to: closest.height, waypoint: closest.at))
         }
         if let (at, low) = waypoints.enumerated().min(by: { $0.element.height < $1.element.height }), low.height < 2 {
             blocking.append(.belowTakeOff(low.height, waypoint: at))

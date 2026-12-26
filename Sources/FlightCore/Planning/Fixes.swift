@@ -24,7 +24,7 @@ extension Planner {
     /// Whatever clears what stops the plan, or keeps Return to Home under the height limits, the best first.
     /// Empty when nothing is wrong or only the pilot can decide what to change.
     public static func fixes(for plan: FlightPlan, _ mission: Mission, over elevation: ElevationGrid, avoiding zones: ZoneMap?) -> [Fix] {
-        let blocking = mission.flights.flatMap(\.check.blocking)
+        let elevation = elevation.fitted(to: plan), blocking = mission.flights.flatMap(\.check.blocking)
         if let closed = mission.closedZone {
             // Radar heights are far enough out that the pilot is told the lower limit to plan to.
             let told = elevation.source == .radar30m ? closed.limit - elevation.source.margin : closed.limit
@@ -32,6 +32,9 @@ extension Planner {
                 .map { Fix(kind: .stayUnder(told, minutes: $0.mission.minutes, batteries: $0.mission.batteries.count), plan: $0.plan) }
                 ?? loweredWithLessClearance(plan, under: closed.limit, over: elevation, avoiding: zones, mustFit: false) : nil
             return [lower, cutBack(plan, mission, over: elevation, avoiding: zones)].compactMap(\.self)
+        }
+        if mission.closeUpProblem != nil || blocking.contains(where: \.isTakeOffCovered) {
+            return [openTakeOff(for: plan, mission, over: elevation, avoiding: zones)].compactMap(\.self)
         }
         if !blocking.isEmpty, blocking.allSatisfy(\.isBelowTakeOff) {
             return [betterTakeOff(for: plan, mission, over: elevation, avoiding: zones)].compactMap(\.self)
@@ -62,6 +65,26 @@ extension Planner {
             if plan.passes.allSatisfy({ $0.height <= highest }), let mission = try? mission(for: plan, over: elevation, avoiding: zones), mission.isReady {
                 return Fix(kind: .towerHeight, plan: plan)
             }
+        }
+        return nil
+    }
+
+    /// The closest open ground a survey of the site reaches, for a take-off out of its reach or under a roof or a tree.
+    private static func openTakeOff(for plan: FlightPlan, _ mission: Mission, over elevation: ElevationGrid, avoiding zones: ZoneMap?) -> Fix? {
+        guard let site = elevation.site else { return nil }
+        let frame = LocalFrame(origin: site.origin), old = frame.point(plan.takeOff), step = 2.0, reach = site.reach - step
+        let spots = stride(from: -reach, through: reach, by: step).flatMap { x in stride(from: -reach, through: reach, by: step).map { y in Point(x, y) } }
+            .filter { site.isOpen(at: $0, 3) && plan.isClear(frame.coordinate($0), by: 6) }.sorted { $0.distance(to: old) < $1.distance(to: old) }
+        var failed: [Point] = [], moved = plan
+        for spot in spots where failed.allSatisfy({ $0.distance(to: spot) > 8 }) {
+            guard !Task.isCancelled else { return nil }
+            moved.takeOff = frame.coordinate(spot)
+            guard let after = try? Planner.mission(for: moved, over: elevation, avoiding: zones) else { return nil }
+            if after.isReady { return Fix(kind: .takeOff, plan: moved) }
+            // Something else is wrong with the close-ups, and moving won't help.
+            if after.closeUpProblem != nil, after.closeUpProblem == mission.closeUpProblem { return nil }
+            failed.append(spot)
+            if failed.count > 5 { return nil }
         }
         return nil
     }
@@ -103,7 +126,7 @@ extension Planner {
                 let spot = Point(x, y), place = frame.coordinate(spot)
                 // Only where there are heights all around, so moving there never needs a connection.
                 if let ground = elevation.ground(at: place), ground < lowest - 3, plan.isClear(place, by: max(6, across / 25)), elevation.covers([place]),
-                   !check.isNear(place, room) {
+                   !check.isNear(place, room), elevation.isOpen(place) {
                     spots.append(spot)
                 }
             }
@@ -283,6 +306,7 @@ extension Planner {
 
 private extension FlightIssue {
     var isBelowTakeOff: Bool { if case .belowTakeOff = self { true } else { false } }
+    var isTakeOffCovered: Bool { if case .takeOffCovered = self { true } else { false } }
     var isAboveCeiling: Bool { if case .aboveCeiling = self { true } else { false } }
     var isInZone: Bool { if case .inZone = self { true } else { false } }
     /// In a zone that would be open to a lower flight.

@@ -10,7 +10,7 @@ The app asks where you are flying, then what you are capturing:
 | Land | `Survey`, `map` | Lines over an area, and two tilted lines that cross it unless `Tilted Pass` is off |
 | Block | `Survey`, `model` | Two crossed sets of lines over an area, with the camera tilted |
 | Road | `Survey`, `road` | At least three lines along a road, creek or fence, around its bends |
-| House | `Orbit` | Rings around a house or tank, for a 3D model or a Gaussian splat |
+| House | `Orbit` | Rings around a house or tank, for a 3D model or a Gaussian splat. With LiDAR, close-ups of its walls and roof edges too |
 | Tower | `Tower` | Rings up a mast or silo |
 | Wall | `Facade` | Rows past one side of a building |
 | Points | `PointRoute` | Points placed by hand |
@@ -82,7 +82,7 @@ with Groundline Link, the app in `Link`. Its APK is on the [releases page](https
 - **Photos that all look straight down can bend flat ground into a dome.** `Survey.cross` adds two lines with the camera 60° down,
   about a tenth of the photos. They come last, in the order that adds the least flying. A map saved without `cross` opens without it.
 - **Rings and rows go below the clearance setting**, down to 5 m above LiDAR ground or 15 m above radar ground, because they
-  have to see under the eaves. `Mission.lowFlying` warns, since the ground data has no trees, buildings or wires. The trips there
+  have to see under the eaves. `Mission.lowFlying` warns, since the ground data has no trees, buildings or wires. A LiDAR survey does. The trips there
   and back, and Return Height, keep the clearance and also clear the subject: see `FlightPlan.tripLimits`.
 - **A facade holds one compass heading along each row** (`smoothTransition`). The files match a DJI Fly mission that uses that mode,
   but no facade has been flown yet, so fly a short one before relying on it.
@@ -96,6 +96,35 @@ with Groundline Link, the app in `Link`. Its APK is on the [releases page](https
 
 Backups are in `~/Library/Application Support/Groundline/Backups`.
 
+## Close-ups
+
+The rings show a house from about 25 m. Close-ups go round it again 5 to 12 m from the walls, then along the edges of the roof, as flights
+of their own in the same plan. They need to know what stands around the house, so the pilot adds a LiDAR survey:
+
+1. In a House plan, press Add beside Close-ups, then Save Area and Open ELVIS. That puts the area in Downloads as a shapefile.
+2. Upload it to [ELVIS](https://elevation.fsdf.org.au), tick the newest Point Clouds, and wait for its email. Files can be several GB.
+3. Press Add LiDAR File and choose the ZIP as it came. Groundline keeps only what is around the plan, and saves it with the plan.
+
+Heights can be changed three ways: Fly Higher lifts all of it, the line under the picture can be pulled up or down at any place, and
+clicking a wall leaves it out. Nothing goes lower than what stands there allows.
+
+**Nobody has flown this close with Groundline yet.** Every planned flight has been held against the raw LiDAR points around one real
+house and one made-up one, and none came within 4 m of anything. Fly the first one with a thumb on the sticks.
+
+- **Close-ups keep 4 m from everything in the survey** and about 5 m above bare ground (`CloseUps.clearance`). They climb over a tree or
+  shed in the way. Surveys are good to about 20 cm and the drone to about half a metre, so the rest is for what has grown.
+- **LiDAR can miss wires and thin branches**, and it doesn't show anything built since. The app says when the survey was flown.
+- **`SiteModel` is the highest thing over every half metre**, and the ground under it. Its heights are only ever used as differences from
+  the ground at take-off, the same as `ElevationGrid`.
+- **With a survey, the rings use its ground too**, and climb over trees in their way. It has to reach take-off and everywhere the plan goes.
+  Otherwise none of it is used and close-ups are stopped, with a better take-off point if there is one.
+- **Take-off has to be on open ground.** The survey's ground under a roof or a tree is a guess, and every height is counted from it.
+- **GPS and a survey don't agree on where things are.** Australia moves 7 cm a year, so a GDA94 survey is about 2 m from where a drone finds
+  things. `MapGrid` moves it. A file that doesn't name its grid goes by its file name, and the app warns that it could be 2 m out.
+- **The newest survey that covers the site is used**, not a mix. Trees in an old one would be too short.
+- **A survey has to say what is a building.** Some older ones don't, and the app asks for a newer one.
+- `Sources/LazPerf` is the reading half of Hobu's [laz-perf](https://github.com/hobuinc/laz-perf) 3.4.0, under its own licence.
+
 ## Footage
 
 An export is one folder in Movies:
@@ -104,6 +133,8 @@ An export is one folder in Movies:
 images/          # the photos as they were, or video frames spread evenly along each ring, row or line
 positions.csv    # image, latitude, longitude, altitude, height_above_takeoff, ring, source, source_seconds
 ```
+
+In `ring`, close-ups carry on from the rings: with five rings, the walls are 6 and the roof edges 7.
 
 COLMAP, RealityScan, Metashape and Postshot all start from a folder of images. Frames carry their place, time and lens in EXIF, where
 the place is rounded to within 15 cm. The table has all of it.

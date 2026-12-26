@@ -84,6 +84,8 @@ final class PlanEditor {
     @ObservationIgnored private var lastPoints: PointRoute?
     /// The last orbit, tower and facade.
     @ObservationIgnored private var lastSubjects: [Mode: Route] = [:]
+    /// For turning them back on as they were.
+    @ObservationIgnored private var lastCloseUps: CloseUps?
     /// The detail asked for when the limits last gave a survey a different one.
     @ObservationIgnored private var missed: (wanted: Double, got: Double)?
     /// The plan `mission` was worked out from.
@@ -508,7 +510,8 @@ final class PlanEditor {
         // Its own rings or rows are the ones to look at.
         guard plan?.route.subject != nil, let mission, mission.flights.indices.contains(index), let selection,
               !mission.flights[index].flies(selection) else { return }
-        self.selection = mission.flights[index].waypoints.lazy.compactMap(\.pass).first ?? selection
+        // Close-ups are set somewhere else.
+        self.selection = mission.flights[index].waypoints.lazy.compactMap(\.pass).first { $0 < passes.count } ?? selection
     }
 
     /// How tall a subject can be.
@@ -616,6 +619,32 @@ final class PlanEditor {
             edit(&known)
             subject = known
         }
+    }
+
+    // MARK: Close-ups
+
+    var closeUps: CloseUps? { (plan?.route.subject as? Orbit)?.closeUps }
+
+    func setCloseUps(_ isOn: Bool) {
+        change(Orbit.self) { $0.closeUps = isOn ? $0.closeUps ?? lastCloseUps ?? CloseUps() : nil }
+        commit()
+    }
+
+    func changeCloseUps(_ edit: (inout CloseUps) -> Void) {
+        change(Orbit.self) { orbit in
+            guard var closeUps = orbit.closeUps else { return }
+            edit(&closeUps)
+            orbit.closeUps = closeUps
+            lastCloseUps = closeUps
+        }
+    }
+
+    /// Keeps a survey of the site with the plan's ground.
+    func setSite(_ site: SiteModel) {
+        guard var grid = ground else { return }
+        grid.site = site
+        keep(grid)
+        use(grid, for: loadedPlaces)
     }
 
     // MARK: Limits
@@ -734,9 +763,14 @@ final class PlanEditor {
     private func update() {
         fixing?.cancel()
         if fixes != nil { fixes = nil }
-        guard let plan, let ground else {
+        guard let plan, var ground else {
             (mission, planned, paths, problem) = (nil, nil, [], nil)
             return
+        }
+        // A survey of the site only counts while the plan stays inside it.
+        if ground.site != nil {
+            ground = ground.fitted(to: plan)
+            self.ground = ground
         }
         wanted = (plan, ground, zoneMap)
         guard !isPlanning else { return }
@@ -787,9 +821,10 @@ final class PlanEditor {
         groundFailed = false
         loading = Task {
             do {
-                let grid = try await Elevation.grid(takeOff: plan.takeOff, places: plan.places)
+                var grid = try await Elevation.grid(takeOff: plan.takeOff, places: plan.places)
                 guard !Task.isCancelled else { return }
                 isCutOff = false
+                grid.site = ground?.site ?? saved.ground?.site
                 keep(grid)
                 use(grid, for: places)
             } catch {

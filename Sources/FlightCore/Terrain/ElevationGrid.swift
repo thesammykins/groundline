@@ -4,7 +4,7 @@ import Foundation
 /// used as differences from the take-off point, so the source's vertical datum cancels out.
 /// Mixing two sources in one mission would not cancel, so a grid never does.
 public struct ElevationGrid: Sendable {
-    public let source: ElevationSource
+    private let base: ElevationSource
     public let columns: Int
     public let rows: Int
     /// Centre of the north-west cell, and the size of a cell in degrees.
@@ -14,9 +14,18 @@ public struct ElevationGrid: Sendable {
     public let cellLatitude: Double
     /// Row by row from the north-west. NaN where the source has no data.
     public let heights: [Float]
+    /// What stands on this ground, where the pilot has a survey of it.
+    public var site: SiteModel?
+    /// How far the site's heights are below these.
+    private var lift = 0.0
+    /// Whether the ground comes from the site's own survey.
+    private(set) var isSurveyed = false
+
+    /// A survey of the site is at least as good as the best national one.
+    public var source: ElevationSource { isSurveyed ? .lidar5m : base }
 
     init(source: ElevationSource, tiff: GeoTIFF) {
-        self.source = source
+        base = source
         columns = tiff.width
         rows = tiff.height
         cellLongitude = tiff.cellWidth
@@ -37,8 +46,39 @@ public struct ElevationGrid: Sendable {
 
     public var isComplete: Bool { !heights.contains(where: \.isNaN) }
 
+    /// The same with the ground from the site's survey, when that reaches everywhere a plan goes. It is far more exact than either
+    /// national source, so rings can go lower. Only for a flight around one building: the two sources don't quite meet at the survey's edge.
+    public func fitted(to plan: FlightPlan) -> ElevationGrid {
+        var fitted = self
+        fitted.isSurveyed = false
+        guard let site, case .orbit = plan.route else { return fitted }
+        let frame = LocalFrame(origin: site.origin), step = max(site.side / 24, 1)
+        let gaps = stride(from: 0, to: site.side, by: step).flatMap { row in
+            stride(from: 0, to: site.side, by: step).compactMap { column -> Double? in
+                let cell = row * site.side + column
+                return fitted.ground(at: frame.coordinate(site.point(cell))).map { $0 - Double(site.ground[cell]) }
+            }
+        }.sorted()
+        guard !gaps.isEmpty else { return fitted }
+        fitted.lift = gaps[gaps.count / 2]
+        fitted.isSurveyed = ([plan.takeOff] + plan.places).allSatisfy { site.isKnown(at: frame.point($0)) }
+        return fitted
+    }
+
+    /// What the site's survey saw around a place, with `cells` of its own to each square, at heights that go with these.
+    public func relief(around place: Coordinate, within metres: Double, cells: Int) -> Relief? {
+        site?.relief(around: place, within: metres, cells: cells, lift: lift)
+    }
+
+    /// Whether nothing is known to stand at a place.
+    func isOpen(_ c: Coordinate) -> Bool {
+        guard isSurveyed, let site else { return true }
+        return site.isOpen(at: LocalFrame(origin: site.origin).point(c), 3)
+    }
+
     /// Ground height by bilinear interpolation, or nil outside the data.
     public func ground(at c: Coordinate) -> Double? {
+        if isSurveyed, let site, let surveyed = site.ground(at: LocalFrame(origin: site.origin).point(c)) { return surveyed + lift }
         let x = (c.longitude - west) / cellLongitude
         let y = (north - c.latitude) / cellLatitude
         guard x >= 0, y >= 0, x <= Double(columns - 1), y <= Double(rows - 1) else { return nil }
@@ -61,12 +101,12 @@ public struct ElevationGrid: Sendable {
 }
 
 extension ElevationGrid: Codable {
-    private enum CodingKeys: CodingKey { case source, columns, rows, west, north, cellLongitude, cellLatitude, heights }
+    private enum CodingKeys: CodingKey { case source, columns, rows, west, north, cellLongitude, cellLatitude, heights, site }
 
     /// Saved exactly as they came, so a plan opens with the same waypoints it was saved with.
     public func encode(to encoder: any Encoder) throws {
         var values = encoder.container(keyedBy: CodingKeys.self)
-        try values.encode(source, forKey: .source)
+        try values.encode(base, forKey: .source)
         try values.encode(columns, forKey: .columns)
         try values.encode(rows, forKey: .rows)
         try values.encode(west, forKey: .west)
@@ -74,11 +114,12 @@ extension ElevationGrid: Codable {
         try values.encode(cellLongitude, forKey: .cellLongitude)
         try values.encode(cellLatitude, forKey: .cellLatitude)
         try values.encode(heights.withUnsafeBytes { Data($0) }, forKey: .heights)
+        try values.encodeIfPresent(site, forKey: .site)
     }
 
     public init(from decoder: any Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
-        source = try values.decode(ElevationSource.self, forKey: .source)
+        base = try values.decode(ElevationSource.self, forKey: .source)
         columns = try values.decode(Int.self, forKey: .columns)
         rows = try values.decode(Int.self, forKey: .rows)
         west = try values.decode(Double.self, forKey: .west)
@@ -86,7 +127,7 @@ extension ElevationGrid: Codable {
         cellLongitude = try values.decode(Double.self, forKey: .cellLongitude)
         cellLatitude = try values.decode(Double.self, forKey: .cellLatitude)
         let data = try values.decode(Data.self, forKey: .heights)
-        let native = source.native
+        let native = base.native
         // A height in the wrong place is worse than none, so the cells have to be the dataset's own.
         guard (2...10_000).contains(columns), (2...10_000).contains(rows), data.count == columns * rows * 4,
               (-180...180).contains(west), (-90...90).contains(north),
@@ -97,6 +138,8 @@ extension ElevationGrid: Codable {
         guard heights.allSatisfy(GeoTIFF.heights.contains) else {
             throw DecodingError.dataCorruptedError(forKey: .heights, in: values, debugDescription: "These are not ground heights")
         }
+        // The ground is still good without it.
+        site = try? values.decodeIfPresent(SiteModel.self, forKey: .site)
     }
 }
 

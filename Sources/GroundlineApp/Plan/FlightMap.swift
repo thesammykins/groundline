@@ -665,7 +665,9 @@ private final class HandlesView: NSView {
         pen.context.fillPath()
         pen.stroke(subject, Pen.casing, 4)
         pen.stroke(subject, .white, 2)
-        let current = min(scene.flight, scene.paths.count - 1)
+        let current = min(scene.flight, scene.paths.count - 1), rings = editor.passes.count
+        // No ring is the one to look at while close-ups are shown.
+        let isClose = scene.path?.samples.contains { $0.pass ?? 0 >= rings } == true
         for (index, path) in scene.paths.enumerated().sorted(by: { ($0.offset == current ? 1 : 0) < ($1.offset == current ? 1 : 0) }) {
             let isShown = index == current, whole = CGMutablePath(), chosen = CGMutablePath(), outside = CGMutablePath()
             let points = path.samples.map { projection.point($0.place) }
@@ -674,7 +676,7 @@ private final class HandlesView: NSView {
                 let leg = [points[i - 1], points[i]]
                 if path.samples[i].isWrong || path.samples[i - 1].isWrong {
                     outside.addLines(between: leg)
-                } else if let pass = path.samples[i].pass, pass == scene.selection {
+                } else if let pass = path.samples[i].pass, pass == scene.selection, !isClose {
                     chosen.addLines(between: leg)
                 }
             }

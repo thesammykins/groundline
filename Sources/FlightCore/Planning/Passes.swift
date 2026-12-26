@@ -43,10 +43,6 @@ public struct PassShape: Sendable {
     init(_ kind: Kind, tilt: Double, out: Double, reach: Double, height: Double, photos: Int, spacing: Double, camera: Camera,
          capture: Capture) {
         let distance = reach / cos(tilt * .pi / 180), pixel = camera.pixel(from: distance)
-        let speed = switch capture {
-        case .photos, .timed: min(8, spacing / camera.pace)
-        case .video: min(4, 0.5 * pixel * 500)  // Under half a pixel of movement at 1/500 s.
-        }
         self.kind = kind
         self.tilt = tilt
         self.out = out
@@ -56,9 +52,17 @@ public struct PassShape: Sendable {
         coversAcross = 2 * camera.across * distance
         coversAlong = 2 * camera.along * distance
         self.photos = photos
+        speed = Self.speed(capture, spacing: spacing, pixel: pixel, camera: camera)
+    }
+
+    static func speed(_ capture: Capture, spacing: Double, pixel: Double, camera: Camera) -> Double {
+        let speed = switch capture {
+        case .photos, .timed: min(8, spacing / camera.pace)
+        case .video: min(4, 0.5 * pixel * 500)  // Under half a pixel of movement at 1/500 s.
+        }
         // The file holds one decimal, and rounding down keeps photos far enough apart in time. Up to
         // 0.005 m/s over is close enough not to lose a whole step.
-        self.speed = (speed * 10 + 0.05).rounded(.down) / 10
+        return (speed * 10 + 0.05).rounded(.down) / 10
     }
 
     /// A small ring gets fewer photos than asked for, because the drone cannot fly slowly enough to take them all.

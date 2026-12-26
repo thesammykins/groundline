@@ -28,6 +28,40 @@ extension Orbit {
 
     func stations(camera: Camera, site: Site) throws(PlanError) -> [[Station]] {
         guard isValid else { throw .invalid("This orbit has a size, height, ring or detail that Groundline cannot fly") }
-        return try site.rings(shapes(camera: camera, ceiling: site.limits.ceiling), around: centre, capture: capture)
+        let rings = try site.rings(shapes(camera: camera, ceiling: site.limits.ceiling), around: centre, capture: capture)
+        return rings.map { site.lifted($0, around: site.frame.point(centre)) }
+    }
+}
+
+private extension Site {
+    /// The same ring, higher wherever it would come too close to something that stands there.
+    func lifted(_ ring: [Station], around middle: Point) -> [Station] {
+        guard let obstacles, ring.count > 1 else { return ring }
+        func up(_ station: Station) -> Double { (rise(station.point) ?? 0) + station.aboveGround }
+        /// DJI Fly rounds a ring's corners off, so both the straight way and the round one have to be clear.
+        func need(_ a: Point, _ b: Point) -> Double {
+            let steps = max(1, Int(a.distance(to: b).rounded(.up))), out = middle.distance(to: a)
+            return (0...steps).flatMap { step -> [Double] in
+                let p = a + (b - a) * (Double(step) / Double(steps)), way = p - middle
+                return [obstacles.lowest(at: p), obstacles.lowest(at: middle + way * (out / max(way.length, 0.01)))].compactMap(\.self)
+            }.max() ?? -.infinity
+        }
+        // It can come down to where a ring starts and leave from where one ends.
+        func outward(_ p: Point) -> Double { need(p, p + (p - middle) * (Self.beside / max(middle.distance(to: p), 0.01))) }
+        let legs = [outward(ring[0].point)] + zip(ring, ring.dropFirst()).map { need($0.point, $1.point) } + [outward(ring[ring.count - 1].point)]
+        let before = ring.map(up)
+        var heights = ring.indices.map { max(before[$0], legs[$0], legs[$0 + 1]) }
+        guard heights != before else { return ring }
+        let steps = zip(ring, ring.dropFirst()).map { $0.point.distance(to: $1.point) }
+        for i in steps.indices { heights[i + 1] = max(heights[i + 1], heights[i] - steps[i] * CloseUps.slope) }
+        for i in steps.indices.reversed() { heights[i] = max(heights[i], heights[i + 1] - steps[i] * CloseUps.slope) }
+        return ring.indices.map { i in
+            var station = ring[i]
+            guard heights[i] > before[i], case .place(_, let aim) = station.facing else { return station }
+            station.aboveGround += heights[i] - before[i]
+            station.tilt = -atan2(heights[i] - aim, middle.distance(to: station.point)) * 180 / .pi
+            station.isLevel = true
+            return station
+        }
     }
 }

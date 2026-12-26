@@ -41,12 +41,12 @@ public struct Point: Hashable, Sendable {
         self.y = y
     }
 
-    static func + (a: Point, b: Point) -> Point { Point(a.x + b.x, a.y + b.y) }
-    static func - (a: Point, b: Point) -> Point { Point(a.x - b.x, a.y - b.y) }
-    static func * (a: Point, k: Double) -> Point { Point(a.x * k, a.y * k) }
+    public static func + (a: Point, b: Point) -> Point { Point(a.x + b.x, a.y + b.y) }
+    public static func - (a: Point, b: Point) -> Point { Point(a.x - b.x, a.y - b.y) }
+    public static func * (a: Point, k: Double) -> Point { Point(a.x * k, a.y * k) }
 
-    var length: Double { hypot(x, y) }
-    func distance(to other: Point) -> Double { (other - self).length }
+    public var length: Double { hypot(x, y) }
+    public func distance(to other: Point) -> Double { (other - self).length }
 
     /// Rotates clockwise, the way compass bearings grow.
     func rotated(clockwise degrees: Double) -> Point {

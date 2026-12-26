@@ -9,6 +9,7 @@ rm -rf $app; mkdir -p $app/Contents/{MacOS,Helpers,Resources} $icons
 cp $(swift build -c release --show-bin-path)/GroundlineApp $app/Contents/MacOS/Groundline
 cp $(swift build -c release --show-bin-path)/groundline $app/Contents/Helpers/
 cp App/Info.plist $app/Contents/
+cp Sources/LazPerf/LICENSE $app/Contents/Resources/LazPerf-LICENSE.txt
 cp App/Garden.jpg App/Credits.html App/Agent/agent.so Link/GroundlineLink.apk $app/Contents/Resources/
 for size in 16 32 128 256 512; do
     sips -z $size $size App/AppIcon.png --out $icons/icon_${size}x$size.png >/dev/null

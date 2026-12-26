@@ -55,53 +55,10 @@ struct FlightScene: View {
     }
 }
 
-/// Metres east and north of take-off, and above sea level.
-private struct Spot {
-    var x, y, z: Double
-
-    static func + (a: Spot, b: Spot) -> Spot { Spot(x: a.x + b.x, y: a.y + b.y, z: a.z + b.z) }
-    static func - (a: Spot, b: Spot) -> Spot { Spot(x: a.x - b.x, y: a.y - b.y, z: a.z - b.z) }
-    static func * (a: Spot, k: Double) -> Spot { Spot(x: a.x * k, y: a.y * k, z: a.z * k) }
-    static func • (a: Spot, b: Spot) -> Double { a.x * b.x + a.y * b.y + a.z * b.z }
-    static func × (a: Spot, b: Spot) -> Spot { Spot(x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x) }
-}
-
-infix operator •: MultiplicationPrecedence
-infix operator ×: MultiplicationPrecedence
-
-/// Where the flight is seen from.
-private struct Eye {
-    let place: Spot
-    private let ahead, right, up: Spot
-    private let zoom: Double
-    private let size: CGSize
-
+private extension Eye {
     /// Far enough back to have all of it in view, whichever way it is turned.
-    init(_ world: World, turn: Double, dip: Double, in size: CGSize) {
-        let turn = turn * .pi / 180, dip = dip * .pi / 180
-        ahead = Spot(x: sin(turn) * cos(dip), y: cos(turn) * cos(dip), z: -sin(dip))
-        right = Spot(x: cos(turn), y: -sin(turn), z: 0)
-        up = right × ahead
-        let away = hypot(world.wide, world.half) / sin(15 * .pi / 180)
-        place = world.middle - ahead * away
-        // The near side looks bigger than the middle.
-        let tall = world.wide * sin(dip) + world.half * cos(dip)
-        zoom = min(size.width / 2 / world.wide, size.height / 2 / tall) * (away - world.wide) * 0.92
-        self.size = size
-    }
-
-    func depth(_ spot: Spot) -> Double { (spot - place) • ahead }
-
-    func flat(_ spot: Spot) -> CGPoint? {
-        let away = spot - place, depth = away • ahead
-        return depth > 0.5 ? CGPoint(x: size.width / 2 + zoom * (away • right) / depth, y: size.height / 2 - zoom * (away • up) / depth) : nil
-    }
-
-    func path(_ spots: [Spot], isClosed: Bool = false) -> Path {
-        Path { path in
-            path.addLines(spots.compactMap(flat))
-            if isClosed { path.closeSubpath() }
-        }
+    @MainActor init(_ world: World, turn: Double, dip: Double, in size: CGSize) {
+        self.init(around: world.middle, wide: world.wide, half: world.half, turn: turn, dip: dip, in: size)
     }
 }
 
@@ -254,9 +211,7 @@ private struct Eye {
     private func drawDrone(_ model: FootageModel, _ eye: Eye, _ paper: Color, in context: GraphicsContext) {
         let node = model.node, isMissing = model.isMissing, colour = isMissing ? Color.orange : .primary
         let place = if !isMissing, let shot = model.shot, model.footage?.isVideo == true || model.isPlaying == false { self.place(shot) } else { Spot(x: node.point.x, y: node.point.y, z: node.up + course.home) }
-        let bearing = node.bearing * .pi / 180, tilt = node.tilt * .pi / 180
-        let ahead = Spot(x: sin(bearing) * cos(tilt), y: cos(bearing) * cos(tilt), z: sin(tilt)), right = Spot(x: cos(bearing), y: -sin(bearing), z: 0), up = right × ahead
-        let far = hypot(wide, half) * 0.16, corners = [(-1.0, -1.0), (1, -1), (1, 1), (-1, 1)].map { place + ahead * far + right * (far * 0.7 * $0.0) + up * (far * 0.43 * $0.1) }
+        let corners = Eye.frame(at: place, bearing: node.bearing, tilt: node.tilt, across: 0.7, along: 0.43, far: hypot(wide, half) * 0.16)
         let style = StrokeStyle(lineWidth: 1.25, dash: isMissing ? [3, 3] : [])
         context.stroke(eye.path(corners, isClosed: true), with: .color(colour), style: style)
         for corner in corners { context.stroke(eye.path([place, corner]), with: .color(colour), style: style) }

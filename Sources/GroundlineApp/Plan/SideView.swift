@@ -152,6 +152,8 @@ private struct SideScene {
     let shown: Set<Int>
     /// The rings or rows that go somewhere the drone can't.
     let closed: Set<Int>
+    /// Where each way round the building close up goes through this cut, when the flight being shown is those: metres out, and heights in the same datum as `ground`.
+    let closeUps: [[(out: Double, height: Double)]]
     /// Where the drone is under the pointer or in Play: metres out, and height in the same datum as `ground`.
     let drone: (out: Double, height: Double)?
     let limits: Limits
@@ -181,9 +183,20 @@ private struct SideScene {
         guard let base = grid.ground(at: Self.place(0, by: subject)) else { return nil }
         self.base = base
         passes = plan.passes
-        selection = editor.selection
         limits = plan.limits
         shown = Set(editor.path?.samples.compactMap(\.pass) ?? [])
+        let rings = passes.count, close = shown.filter { $0 >= rings }.sorted(), middle = LocalFrame(origin: Self.place(0, by: subject))
+        closeUps = close.map { pass in
+            let line = editor.path!.samples.filter { $0.pass == pass }.compactMap { here in
+                (try? Coordinate(latitude: here.place.coordinate.latitude, longitude: here.place.coordinate.longitude)).map { (point: middle.point($0), height: here.height) }
+            }
+            return zip(line, line.dropFirst()).compactMap { a, b in
+                guard (a.point.y < 0) != (b.point.y < 0) else { return nil }
+                let t = a.point.y / (a.point.y - b.point.y)
+                return (a.point.x + (b.point.x - a.point.x) * t, a.height + (b.height - a.height) * t)
+            }
+        }
+        selection = close.isEmpty ? editor.selection : nil
         closed = Set(editor.paths.flatMap(\.samples).filter(\.isInZone).compactMap(\.pass))
         drone = editor.cursor.flatMap { cursor in editor.path?.sample(at: cursor) }.flatMap { here in
             guard let place = try? Coordinate(latitude: here.place.coordinate.latitude, longitude: here.place.coordinate.longitude) else { return nil }
@@ -368,6 +381,10 @@ private struct SideCanvas: View, Animatable {
         }
 
         drawPasses(size, paper, in: context)
+        for ends in scene.closeUps {
+            context.stroke(Path { $0.addLines(ends.map { at($0.out, $0.height) }) }, with: .color(.accentColor.opacity(0.55)), lineWidth: 1)
+            for end in ends { context.dot(at(end.out, end.height), 4, .accentColor, .accentColor) }
+        }
         if let drone = scene.drone { context.dot(at(drone.out, drone.height), 5.5, .accentColor, .white) }
 
         let top = at(scene.top.out, scene.top.height)

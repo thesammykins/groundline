@@ -69,7 +69,7 @@ enum AgentServer {
             case .pick: ("Pick frames", "Picks images for a Gaussian splat or a 3D model: frames spread evenly along each ring, row or line, as seconds into each clip, or the photos. Each comes with where the drone was.")
             }
             let flight: JSON = ["type": "string", "description": "A flight's name from list_flights. The newest if left out."]
-            let number: JSON = ["type": "integer", "minimum": 1, "description": "Only this ring, row or line."]
+            let number: JSON = ["type": "integer", "minimum": 1, "description": "Only this ring, row or line. Close-ups are numbered on from the last one."]
             return ["name": .text(rawValue), "title": .text(title), "description": .text(text), "annotations": ["readOnlyHint": true, "openWorldHint": false],
                     "inputSchema": ["type": "object", "properties": self == .list ? [:] : self == .check ? ["flight": flight] : ["flight": flight, "number": number]]]
         }
@@ -81,7 +81,8 @@ enum AgentServer {
         if tool == .list {
             return ["flights": .list(zip(records, names).map { record, name in
                 var flight: [String: JSON] = ["flight": .text(name), "captured": .text(record.kind), "flown": .text(record.flown.formatted(.iso8601.year().month().day()))]
-                if record.noun != "route" { flight[record.noun + "s"] = .number(Double(record.legs.count)) }
+                if record.noun != "route" { flight[record.noun + "s"] = .number(Double(record.legs.count { $0.closeUp == nil })) }
+                if record.legs.contains(where: { $0.closeUp != nil }) { flight["closeUps"] = .list(record.legs.compactMap(\.closeUp).map(JSON.text)) }
                 if record.isVideo { flight["clips"] = .list(Set(record.legs.flatMap(\.clips).map(\.file)).sorted().map(JSON.text)) } else {
                     flight["photos"] = .number(Double(record.legs.reduce(0) { $0 + $1.photosTaken }))
                 }
@@ -110,7 +111,10 @@ enum AgentServer {
             return ["latitude": .number((place.latitude * 1e7).rounded() / 1e7), "longitude": .number((place.longitude * 1e7).rounded() / 1e7), "up": .number(spot.up)]
         }
         func numbered(_ leg: FlightRecord.Leg, _ more: [String: JSON]) -> JSON {
-            .object(more.merging(record.noun == "route" ? [:] : [record.noun: .number(Double(leg.number))]) { $1 })
+            var more = more
+            if record.noun != "route" { more[leg.closeUp == nil ? record.noun : "number"] = .number(Double(leg.number)) }
+            more["closeUp"] = leg.closeUp.map(JSON.text)
+            return .object(more)
         }
         var answer: [String: JSON] = ["flight": .text(names[index])]
         switch tool {

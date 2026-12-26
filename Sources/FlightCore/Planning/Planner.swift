@@ -8,11 +8,11 @@ public enum Planner {
         guard plan.limits.ceiling <= 120, plan.limits.clearance >= 5, plan.limits.clearance < plan.limits.ceiling else {
             throw .invalid("The ceiling can be at most 120 m, and the clearance at least 5 m")
         }
-        let site = Site(plan: plan, elevation: elevation), limits = plan.tripLimits
+        let elevation = elevation.fitted(to: plan), site = Site(plan: plan, elevation: elevation), limits = plan.tripLimits
         guard site.home != nil else { throw .terrain("There is no ground height at the take-off point") }
 
         var chunks: [[Station]]
-        var survey: SurveyShape?, isTimedSurvey = false
+        var survey: SurveyShape?, isTimedSurvey = false, closeUps: CloseUpRoute?, closeUpProblem: PlanError?
         let passes = plan.passes
         switch plan.route {
         case .survey(let wanted):
@@ -22,6 +22,13 @@ public enum Planner {
             isTimedSurvey = wanted.isTimed
         case .orbit(let orbit):
             chunks = try orbit.stations(camera: camera, site: site)
+            if let wanted = orbit.closeUps {
+                do throws(PlanError) {
+                    let route = try orbit.closeUpRoute(wanted, from: plan.takeOff, over: elevation, camera: camera)
+                    closeUps = route
+                    chunks += route.stations(wanted, numberedFrom: passes.count, camera: camera, capture: orbit.capture, site: site)
+                } catch { closeUpProblem = error }
+            }
         case .tower(let tower):
             chunks = try tower.stations(camera: camera, site: site)
         case .facade(let facade):
@@ -38,7 +45,7 @@ public enum Planner {
                 (stations[0].stops, stations[last].stops) = (true, true)
                 switch subject.capture {
                 case .photos: break
-                case .timed: photos = chunks.indices.reduce(0) { $0 + passes[$1].photos }
+                case .timed: photos = chunks.indices.reduce(0) { $0 + (passes.indices.contains($1) ? passes[$1].photos : chunks[$1].count) }
                 case .video:
                     photos = nil
                     (stations[0].action, stations[last].action) = (.startVideo, .stopVideo)
@@ -56,7 +63,7 @@ public enum Planner {
             let timed = site.timed(waypoints, lineEnds: lineEnds, every: camera.mode.interval)
             if isTimedSurvey { photos = timed.count }
             return Flight(waypoints: waypoints, check: FlightCheck(
-                waypoints, takeOff: plan.takeOff, elevation: elevation, limits: limits,
+                waypoints, takeOff: plan.takeOff, elevation: elevation, obstacles: site.obstacles, limits: limits,
                 plannedMinutes: aircraft.plannedMinutes), photos: photos, timed: timed)
         }
         func fits(_ flight: Flight) -> Bool {
@@ -69,13 +76,14 @@ public enum Planner {
         while start < chunks.count {
             var end = start + 1
             var flight = fly(chunks[start..<end])
-            while end < chunks.count {
+            // Close-ups get flights of their own, so they can be flown again by themselves.
+            while end < chunks.count, chunks[end][0].isClose == chunks[start][0].isClose {
                 let longer = fly(chunks[start...end])
                 guard fits(longer) else { break }
                 flight = longer
                 end += 1
             }
-            if !fits(flight), end == start + 1, chunks[start].count >= 8, plan.route.canSplit {
+            if !fits(flight), end == start + 1, chunks[start].count >= 8, plan.route.canSplit || chunks[start][0].isClose {
                 let half = chunks[start].count / 2
                 chunks.replaceSubrange(start...start, with: [Array(chunks[start][..<half]), Array(chunks[start][half...])])
                 continue
@@ -97,7 +105,7 @@ public enum Planner {
         let home = check.waysHome(of: flights, over: elevation, under: plan.limits.ceiling)
         return Mission(flights: flights, batteries: share(flights, lasting: aircraft.plannedMinutes), elevation: elevation.source,
                        camera: Self.settings(plan, camera, chunks), survey: survey, zones: entered,
-                       wayHome: home.worst, lowestWayHome: home.lowest)
+                       wayHome: home.worst, lowestWayHome: home.lowest, closeUps: closeUps, closeUpProblem: closeUpProblem)
     }
 
     /// Between two flights on one battery, in minutes. The drone waits on the ground, switched on, while the pilot opens the next mission.
@@ -131,7 +139,10 @@ public enum Planner {
     private static func settings(_ plan: FlightPlan, _ camera: Camera, _ chunks: [[Station]]) -> CameraSettings {
         let shutters: [Int], capture: Capture
         if let subject = plan.route.subject {
-            shutters = plan.passes.map { Camera.shutter(at: $0.speed, pixel: $0.pixel) }
+            let passes = plan.passes
+            shutters = passes.map { Camera.shutter(at: $0.speed, pixel: $0.pixel) } + chunks.dropFirst(passes.count).compactMap { chunk in
+                (subject as? Orbit)?.closeUps.map { Camera.shutter(at: chunk[0].speed, pixel: camera.pixel(from: $0.distance)) }
+            }
             capture = subject.capture
         } else {
             shutters = chunks.joined().filter { $0.action == .photo && !$0.stops }
@@ -177,6 +188,8 @@ private extension Route {
 struct Station {
     var point: Point
     var aboveGround: Double
+    /// Above take-off, where it was worked out from what stands around it. Nil goes by the ground below.
+    var up: Double?
     var tilt: Double
     var facing: Facing
     var action: CameraAction?
@@ -190,6 +203,8 @@ struct Station {
     var cross: Int?
     /// Where a pass keeps its own height: the legs between are straight, not ground-following.
     var isLevel = false
+    /// Close to a building, at a height worked out from what stands around it.
+    var isClose = false
 
     /// Rather than on the way there or back.
     var isOnRoute: Bool { action == .photo || pass != nil }
@@ -200,6 +215,8 @@ struct Site {
     let elevation: ElevationGrid
     let limits: Limits
     let home: Double?
+    /// What stands around a building with rings around it. Other routes keep above the clearance, or go by what the pilot sees.
+    let obstacles: Obstacles?
 
     /// How far a straight leg may stray from its height above ground before a point is added.
     static let tolerance = 3.0
@@ -214,6 +231,7 @@ struct Site {
         self.elevation = elevation
         limits = plan.tripLimits
         home = elevation.ground(at: plan.takeOff)
+        obstacles = Obstacles(elevation, takeOff: plan.takeOff)
     }
 
     var heights: ClosedRange<Double> { limits.heights(over: elevation.source) }
@@ -373,17 +391,18 @@ struct Site {
         return stations.enumerated().map { index, station in
             // Slow a steep leg to what the drone can climb.
             var speed = min(station.speed, fastest[index])
-            let height = (rise(station.point) ?? 0) + station.aboveGround
+            func up(_ station: Station) -> Double { station.up ?? (rise(station.point) ?? 0) + station.aboveGround }
+            let height = up(station)
             if index + 1 < stations.count {
                 let next = stations[index + 1]
-                let climb = abs((rise(next.point) ?? 0) + next.aboveGround - height)
+                let climb = abs(up(next) - height)
                 if climb > 0.5 {
                     speed = min(speed, FlightCheck.climbRate * max(station.point.distance(to: next.point) / climb, 1))
                 }
             }
             return Waypoint(place: frame.coordinate(station.point), height: height, aboveGround: station.aboveGround,
                             speed: max(speed, Self.slowest), tilt: station.tilt, facing: station.facing,
-                            action: station.action, stops: station.stops, pass: station.pass, cross: station.cross)
+                            action: station.action, stops: station.stops, pass: station.pass, cross: station.cross, isClose: station.isClose)
         }
     }
 
