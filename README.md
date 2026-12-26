@@ -122,6 +122,29 @@ the place is rounded to within 15 cm. The table has all of it.
   the start of the next, because the way home can pass over another flight's lines.
 - Matching has been checked on two clips from a Mini 5 Pro. No photo from a real drone has been through it yet.
 
+## Agents
+
+`groundline mcp` lets an agent ask about flights that have footage. It is off until the pilot turns on Let Agents Read Flights in
+Settings. Copy Command there gives the command for any MCP client, such as Claude Code:
+
+```
+claude mcp add groundline -- /Applications/Groundline.app/Contents/Helpers/groundline mcp
+```
+
+| Tool | Answers |
+| --- | --- |
+| `list_flights` | Which flights have footage |
+| `find_footage` | Which clip shows each ring, row or line, and when |
+| `check_photos` | What is missing |
+| `pick_frames` | Which frames or photos to use, and where the drone was |
+
+- **It only reads.** It can't change a plan, export or send anything.
+- **Places are metres from take-off** until the pilot also turns on Include Locations. Without it an agent gets no coordinates, no folders,
+  and "House" in place of an address. File names stay, and DJI puts the date and time in those.
+- Both settings are read before every answer, so turning one off works at once.
+- Adding footage saves what these tools read in `~/Library/Application Support/Groundline/Flights`, with coordinates, whether or not agents
+  are allowed. It stays on the Mac.
+
 ## Ground heights
 
 Both datasets are from Geoscience Australia, so Groundline works in Australia only. One mission never mixes them.

@@ -8,6 +8,7 @@ let usage = """
                                              Replace a mission on the controller with a flight
     groundline footage <plan.json> <folder> [export folder]
                                              Match clips and photos to a plan, and export images for a splat
+    groundline mcp                           Answer an agent's questions about flown plans
     """
 
 let support = URL.applicationSupportDirectory.appending(path: "Groundline")
@@ -105,6 +106,7 @@ do {
             let export = try await FootageExport.save(footage, shots, as: plan.name, lens: mission.camera.lens, in: URL(filePath: arguments[3])) { _ in }
             print("Saved \(export.images) images in \(export.folder.path(percentEncoded: false))")
         }
+    case "mcp": AgentServer.run()
     default:
         print(usage)
     }
