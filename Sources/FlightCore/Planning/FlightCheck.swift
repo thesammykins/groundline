@@ -107,8 +107,8 @@ public struct FlightCheck: Sendable {
         if let lowest, lowest.height < lowest.limit - 0.05 {
             blocking.append(.belowClearance(lowest.height, limit: lowest.limit, waypoint: lowest.at))
         }
-        if let closest, closest.away < CloseUps.clearance - 0.1 {
-            blocking.append(.tooClose(closest.away, to: closest.height, waypoint: closest.at))
+        if let closest, let least = obstacles?.clearance, closest.away < least - 0.1 {
+            blocking.append(.tooClose(closest.away, to: closest.height, limit: least, waypoint: closest.at))
         }
         if let (at, low) = waypoints.enumerated().min(by: { $0.element.height < $1.element.height }), low.height < 2 {
             blocking.append(.belowTakeOff(low.height, waypoint: at))

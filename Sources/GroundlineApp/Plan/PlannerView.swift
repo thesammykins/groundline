@@ -10,8 +10,9 @@ struct PlannerView: View {
     @State private var sending: Sending?
     /// What came back from the flight, while the pilot is looking at it.
     @State private var footage: FootageModel?
-    /// A building's close-ups, while the pilot is setting them.
+    /// A building's close-ups, while the pilot is setting them or a model for them is being made.
     @State private var closeUps: CloseUpModel?
+    @State private var isSettingCloseUps = false
     /// Where a new plan's map was sent, until the plan keeps the name.
     @State private var place: String?
     @State private var isSearching = true
@@ -37,7 +38,8 @@ struct PlannerView: View {
     static let settingsWidth = 256.0
 
     var body: some View {
-        let isFromSide = editor.plan?.route.subject != nil, isPlanned = editor.plan != nil, isCovered = footage != nil || closeUps != nil
+        let isFromSide = editor.plan?.route.subject != nil, isPlanned = editor.plan != nil, isCovered = footage != nil || isSettingCloseUps
+        let making: Double? = if case .making(let done) = closeUps?.step { done } else { nil }
         GeometryReader { space in
             HStack(spacing: 0) {
                 VStack(spacing: 0) {
@@ -52,12 +54,12 @@ struct PlannerView: View {
                     if isPlanned, !isFromSide { ProfileView(editor: editor).frame(height: 150).padding(.top, 10) }
                     if isPlanned { FlightBar(editor: editor) }
                 }
-                if isPlanned { PlanSettings(editor: editor, send: send, addFootage: addFootage, showCloseUps: showCloseUps).frame(width: Self.settingsWidth) }
+                if isPlanned { PlanSettings(editor: editor, send: send, addFootage: addFootage, showCloseUps: showCloseUps, making: making).frame(width: Self.settingsWidth) }
             }
         }
         .accessibilityHidden(isCovered)
         .overlay {
-            if let footage { FootageView(model: footage, width: Self.settingsWidth) } else if let closeUps {
+            if let footage { FootageView(model: footage, width: Self.settingsWidth) } else if isSettingCloseUps, let closeUps {
                 CloseUpView(model: closeUps, width: Self.settingsWidth, done: hideCloseUps)
             }
         }
@@ -111,7 +113,10 @@ struct PlannerView: View {
             if let takeOff, !camera.shows(takeOff) { showPlan() }
         }
         .onReceive(Self.undoChanges) { _ in canUndo = undoManager?.canUndo ?? false }
-        .onChange(of: editor.mode) { hideCloseUps() }
+        .onChange(of: editor.mode) {
+            hideCloseUps()
+            closeUps?.close()
+        }
         .onDisappear {
             footage?.close()
             closeUps?.close()
@@ -174,12 +179,14 @@ struct PlannerView: View {
 
     private func showCloseUps() {
         editor.stop()
-        closeUps = CloseUpModel(editor)
+        // One that made a model, or couldn't, while the pilot was at the plan still has that to say.
+        if closeUps?.step == nil, closeUps?.problem == nil { closeUps = CloseUpModel(editor) }
+        isSettingCloseUps = true
     }
 
     private func hideCloseUps() {
-        closeUps?.close()
-        closeUps = nil
+        closeUps?.leave()
+        isSettingCloseUps = false
     }
 
     private func closeFootage() {

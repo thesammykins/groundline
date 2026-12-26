@@ -24,6 +24,8 @@ public struct CloseUps: Sendable, Codable, Equatable {
     public var leftOut: [Coordinate]
 
     public static let distances = 5.0...12
+    /// The same beside this. It can't be as close as what it has to keep from.
+    public static func distances(beside site: SiteModel) -> ClosedRange<Double> { site.clearance + 1...distances.upperBound }
     public static let highers = 0.0...20
 
     public init(distance: Double = 8, higher: Double = 0, heights: [Height] = [], leftOut: [Coordinate] = []) {
@@ -73,11 +75,14 @@ public struct CloseUpPass: Sendable {
 extension Orbit {
     /// The close-ups this asks for. Says why when there can't be any.
     func closeUpRoute(_ wanted: CloseUps, from takeOff: Coordinate, over elevation: ElevationGrid, camera: Camera) throws(PlanError) -> CloseUpRoute {
-        guard let model = elevation.site else { throw .terrain("Close-ups need LiDAR, to know what stands around the building") }
-        guard elevation.isSurveyed else { throw .terrain("The LiDAR doesn’t reach everywhere this plan goes. Take off closer to the building.") }
+        guard let model = elevation.site else { throw .terrain("Close-ups need footage of the rings or LiDAR, to know what stands around the building") }
         let frame = LocalFrame(origin: model.origin)
+        guard elevation.isSurveyed else {
+            throw .terrain(model.isFootage && model.isKnown(at: frame.point(takeOff)) ? "These rings go further out than the footage does. Use the rings it was taken on, or add LiDAR."
+                : "The \(model.name) doesn’t reach everywhere this plan goes. Take off closer to the building.")
+        }
         guard let building = Building(at: frame.point(centre), size: size, in: model) else {
-            throw .terrain(model.isBuilding.contains(true) ? "The LiDAR shows no building inside this circle. Move the circle onto it." : "This LiDAR doesn’t say what is a building. Get a newer survey.")
+            throw .terrain(model.isFootage || model.isBuilding.contains(true) ? "The \(model.name) shows no building inside this circle. Move the circle onto it." : "This LiDAR doesn’t say what is a building. Get a newer survey.")
         }
         return try wanted.route(around: building, in: model, from: frame.point(takeOff), camera: camera, capture: capture)
     }
@@ -107,6 +112,8 @@ public struct CloseUpRoute: Sendable {
     public let home: Double
     /// Which of the building's walls the pilot left out.
     public let leftOut: Set<Int>
+    /// Whether what stands around it is known from footage, which has no wires in it.
+    public let isFromFootage: Bool
     /// Tangents of half of what the camera sees each way, and what one of its pixels covers of a wall, in metres.
     public let across, along, pixel: Double
 
@@ -146,9 +153,6 @@ extension CloseUps {
 }
 
 extension CloseUps {
-    /// Metres to keep from trees, sheds, wires and the building itself. The drone holds its place to half a metre and the survey is good
-    /// to 20 cm, so most of this is for what has grown since and what the survey missed.
-    static let clearance = 4.0
     /// Metres to keep above bare ground.
     static let overGround = 5.0
     /// The steepest way up to clear something, in metres for each metre along.
@@ -159,7 +163,7 @@ extension CloseUps {
     /// The walls from the lowest row up, then the roof's edges. `takeOff` is in the site's own metres.
     func route(around building: Building, in site: SiteModel, from takeOff: Point, camera: Camera, capture: Capture) throws(PlanError) -> CloseUpRoute {
         guard isValid else { throw .invalid("These close-ups have a distance or height that Groundline cannot fly") }
-        guard let home = site.ground(at: takeOff) else { throw .terrain("The LiDAR doesn’t reach take-off. Take off closer to the building.") }
+        guard let home = site.ground(at: takeOff) else { throw .terrain("The \(site.name) doesn’t reach take-off. Take off closer to the building.") }
         let frame = LocalFrame(origin: site.origin), walls = building.walls
         let out = Set(leftOut.map { Self.wall(at: frame.point($0), of: building) })
 
@@ -181,7 +185,7 @@ extension CloseUps {
                last.point.distance(to: end.point) < last.point.distance(to: start.point) - distance { passes[index].spots.reverse() }
         }
         try settle(&passes, beside: building, in: site, frame)
-        return CloseUpRoute(building: building, passes: passes, frame: frame, home: home, leftOut: out,
+        return CloseUpRoute(building: building, passes: passes, frame: frame, home: home, leftOut: out, isFromFootage: site.isFootage,
                             across: camera.across, along: camera.along, pixel: camera.pixel(from: distance))
     }
 
@@ -189,7 +193,7 @@ extension CloseUps {
     /// `aim` is the height of what the middle of a photo shows, and how far inside the wall that is.
     private func pass(_ kind: CloseUpPass.Kind, around building: Building, in site: SiteModel, out: Double, leaving leftOut: Set<Int>, from takeOff: Point,
                       camera: Camera, capture: Capture, base: (Building.Wall) -> Double, aim: (Building.Wall) -> (height: Double, inside: Double)) throws(PlanError) -> [CloseUpPass] {
-        guard let line = building.line(out, in: site) else { throw .terrain("The LiDAR doesn’t reach far enough around this building") }
+        guard let line = building.line(out, in: site) else { throw .terrain("The \(site.name) doesn’t reach far enough around this building") }
         let length = Building.length(line), gap = max(spacing(camera), camera.pace * Site.slowest)
         let count = min(max(Int((length / gap).rounded()), 12), line.count)
         let points = (0..<count).map { line[$0 * line.count / count] }
@@ -243,7 +247,8 @@ extension CloseUps {
             for i in spots.indices { passes[index].spots[i].lowest = max(legs[i], legs[i + 1]) }
         }
         guard passes.allSatisfy({ $0.spots.allSatisfy(\.lowest.isFinite) }) else {
-            throw .terrain("The LiDAR has a hole beside this building, so Groundline can’t tell what stands there")
+            throw .terrain(site.isFootage ? "The footage doesn’t show everything this far from the walls. Fly closer to them, or add LiDAR."
+                : "The LiDAR has a hole beside this building, so Groundline can’t tell what stands there")
         }
         for index in passes.indices {
             var spots = passes[index].spots
@@ -283,13 +288,13 @@ extension SiteModel {
     /// The lowest a drone may be here, or infinity when nobody knows what stands there.
     func lowest(at p: Point, beside building: Building?) -> Double {
         var low = (ground(at: p) ?? .infinity) + CloseUps.overGround
-        near(p, CloseUps.clearance) { cell, away in
+        near(p, clearance) { cell, away in
             guard let top = height(of: cell) else { return low = .infinity }
             if building?.cells.contains(cell) == true {
                 // The roof is what the photos are of, so this goes by how far away it is, not only how far below.
-                low = max(low, top + (CloseUps.clearance * CloseUps.clearance - away * away).squareRoot())
+                low = max(low, top + (clearance * clearance - away * away).squareRoot())
             } else {
-                low = max(low, isTall(cell) ? top + CloseUps.clearance : Double(ground[cell]) + CloseUps.overGround)
+                low = max(low, isTall(cell) ? top + clearance : Double(ground[cell]) + CloseUps.overGround)
             }
         }
         return low

@@ -15,9 +15,16 @@ final class CloseUpModel {
         let along: Double
     }
 
+    /// What is under way to find out what stands around the building, and how much of it is done, from 0 to 1.
+    enum Step {
+        case reading(Double)
+        case matching(Double)
+        /// Takes minutes, so it carries on when the pilot goes back to the plan.
+        case making(Double)
+    }
+
     let editor: PlanEditor
-    /// How much of a LiDAR file has been read, from 0 to 1. Nil when none is being read.
-    private(set) var reading: Double?
+    private(set) var step: Step?
     private(set) var problem: String?
     private(set) var hasSavedArea = false
     private(set) var isPlaying = false
@@ -27,6 +34,8 @@ final class CloseUpModel {
     /// Where the playhead was left, because the line starts somewhere else when a wall is left out.
     @ObservationIgnored private var mark: (kind: CloseUpPass.Kind, place: Coordinate)?
     @ObservationIgnored private var work: Task<Void, Never>?
+    /// Which of them it is, because one that was cancelled can still have something to say.
+    @ObservationIgnored private var turn = 0
     @ObservationIgnored private var player: Task<Void, Never>?
 
     init(_ editor: PlanEditor) {
@@ -168,31 +177,83 @@ final class CloseUpModel {
 
     private func read(_ places: [URL]) {
         guard let orbit else { return }
-        stop()
-        problem = nil
-        reading = 0
-        work = Task {
-            do {
-                let site = try await SiteModel.lidar(places, around: orbit.centre, reach: reach) { done in
-                    Task { @MainActor in if let last = self.reading, done > last { self.reading = done } }
-                }
-                try Task.checkCancellation()
-                editor.setSite(site)
-                if editor.closeUps == nil { editor.setCloseUps(true) }
-                await editor.settle()
-                showBest()
-            } catch { if !Task.isCancelled { problem = error.localizedDescription } }
-            if !Task.isCancelled { reading = nil }
+        let reach = reach
+        find(.reading(0)) { tell in
+            try await SiteModel.lidar(places, around: orbit.centre, reach: reach) { tell(.reading($0)) }
         }
     }
 
-    func cancelReading() {
+    // MARK: Footage
+
+    func chooseFootage() {
+        Task {
+            let places = await FootageModel.choose()
+            if !places.isEmpty { await make(from: places) }
+        }
+    }
+
+    private func make(from places: [URL]) async {
+        await editor.settle()
+        guard let orbit, let plan = editor.plan, let mission = editor.mission, let ground = editor.ground else { return }
+        find(.matching(0)) { tell in
+            let footage = try await Footage(Footage.files(in: places), on: Course(plan, mission, over: ground)) { tell(.matching($0)) }
+            tell(.making(0))
+            // Keeps the Mac awake for it.
+            let activity = ProcessInfo.processInfo.beginActivity(options: .userInitiated, reason: "Making a model from footage")
+            defer { ProcessInfo.processInfo.endActivity(activity) }
+            return try await SiteModel.footage(footage, lens: mission.camera.lens, around: orbit, over: ground) { tell(.making($0)) }
+        }
+    }
+
+    // MARK: Either
+
+    private func find(_ first: Step, _ work: @escaping @Sendable (_ tell: @escaping @Sendable (Step) -> Void) async throws -> SiteModel) {
+        stop()
+        self.work?.cancel()
+        turn += 1
+        let turn = turn
+        (problem, step) = (nil, first)
+        self.work = Task {
+            do {
+                let site = try await work { step in Task { @MainActor in self.take(step, from: turn) } }
+                try Task.checkCancellation()
+                editor.setSite(site)
+                if editor.closeUps == nil { editor.setCloseUps(true) }
+                let nearest = CloseUps.distances(beside: site).lowerBound
+                if let distance = editor.closeUps?.distance, distance < nearest { editor.changeCloseUps { $0.distance = nearest } }
+                await editor.settle()
+                showBest()
+            } catch { if !Task.isCancelled { problem = error.localizedDescription } }
+            if !Task.isCancelled { step = nil }
+        }
+    }
+
+    /// They can come out of order.
+    private func take(_ new: Step, from turn: Int) {
+        guard turn == self.turn else { return }
+        switch (step, new) {
+        case (.reading(let last), .reading(let done)) where done > last: step = new
+        case (.matching(let last), .matching(let done)) where done > last: step = new
+        case (.matching, .making): step = new
+        case (.making(let last), .making(let done)) where done > last: step = new
+        default: break
+        }
+    }
+
+    func cancel() {
         work?.cancel()
-        reading = nil
+        step = nil
+    }
+
+    /// Back to the plan. Making a model takes minutes, so that goes on.
+    func leave() {
+        stop()
+        problem = nil
+        if case .making = step {} else { cancel() }
     }
 
     func close() {
         stop()
-        work?.cancel()
+        cancel()
     }
 }

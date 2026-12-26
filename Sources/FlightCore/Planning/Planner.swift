@@ -22,7 +22,8 @@ public enum Planner {
             isTimedSurvey = wanted.isTimed
         case .orbit(let orbit):
             chunks = try orbit.stations(camera: camera, site: site)
-            if let wanted = orbit.closeUps {
+            if var wanted = orbit.closeUps {
+                if let site = elevation.site { wanted.distance = max(wanted.distance, CloseUps.distances(beside: site).lowerBound) }
                 do throws(PlanError) {
                     let route = try orbit.closeUpRoute(wanted, from: plan.takeOff, over: elevation, camera: camera)
                     closeUps = route

@@ -65,24 +65,39 @@ struct CloseUpView: View {
     // MARK: Beside it
 
     @ViewBuilder private var side: some View {
-        if let reading = model.reading {
+        if let step = model.step {
             VStack(alignment: .leading, spacing: 12) {
-                Text("Reading the LiDAR around this plan")
-                ProgressView(value: reading)
+                switch step {
+                case .reading(let done):
+                    Text("Reading the LiDAR around this plan")
+                    ProgressView(value: done)
+                case .matching(let done):
+                    Text("Matching footage to the plan")
+                    ProgressView(value: done)
+                case .making(let done):
+                    Text("Making a model from the footage")
+                    ProgressView(value: done)
+                    Text("This takes a few minutes, and carries on if you go back to the plan.").foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
                 Spacer(minLength: 0)
-                wide(Button { model.cancelReading() } label: { filling("Cancel") })
+                wide(Button { model.cancel() } label: { filling("Cancel") })
             }
             .padding(16)
         } else if model.site == nil {
             VStack(alignment: .leading, spacing: 12) {
-                Text("Close-ups fly 5 to 12 m from the walls, so Groundline needs to know what stands there. The government’s free LiDAR shows it.").fixedSize(horizontal: false, vertical: true)
-                wide(Button { model.orderLiDAR() } label: { filling("Save Area and Open ELVIS") }.buttonStyle(.bordered))
-                Text("\(model.hasSavedArea ? "The area is in Downloads. " : "")Upload the area there and tick the newest Point Clouds. ELVIS emails you a link to a file, often several GB. Groundline keeps only the part around this plan.")
-                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Text("Close-ups fly 5 to 12 m from the walls, so Groundline needs to know what stands there.").fixedSize(horizontal: false, vertical: true)
                 if let problem = model.problem { Text(problem).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
+                if SiteModel.canUseFootage {
+                    Text("Once the rings are flown, it can make a model from their photos or video. That takes a few minutes.")
+                        .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).padding(.top, 8)
+                    wide(Button { model.chooseFootage() } label: { filling("Add Footage") }.buttonStyle(.borderedProminent))
+                }
+                Text("\(model.hasSavedArea ? "The area is in Downloads. " : "The government’s free LiDAR also shows most wires. ")Upload the area to ELVIS and tick the newest Point Clouds. It emails you a link to a file, often several GB.")
+                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).padding(.top, 16)
+                wide(Button { model.orderLiDAR() } label: { filling("Save Area and Open ELVIS") })
+                wide(Button { model.chooseLiDAR() } label: { filling("Add LiDAR File") })
                 Spacer(minLength: 0)
                 if model.editor.closeUps != nil { wide(Button { model.editor.setCloseUps(false) } label: { filling("Remove Close-ups") }) }
-                wide(Button { model.chooseLiDAR() } label: { filling("Add LiDAR File") }.buttonStyle(.borderedProminent))
             }
             .padding(16)
             .disabled(model.editor.ground == nil)
@@ -104,8 +119,8 @@ struct CloseUpView: View {
             Spacer()
             Toggle("Close-ups", isOn: Binding(get: { model.editor.closeUps != nil }, set: { model.editor.setCloseUps($0) })).toggleStyle(.switch).controlSize(.mini).labelsHidden()
         }
-        if let closeUps = model.editor.closeUps {
-            slider("How Close", metres(closeUps.distance), closeUps.distance, in: CloseUps.distances) { distance in model.change { $0.distance = distance } }
+        if let closeUps = model.editor.closeUps, let site = model.site {
+            slider("How Close", metres(closeUps.distance), closeUps.distance, in: CloseUps.distances(beside: site)) { distance in model.change { $0.distance = distance } }
             slider("Fly Higher", closeUps.higher == 0 ? "0 m" : "+\(metres(closeUps.higher))", closeUps.higher, in: CloseUps.highers) { higher in model.change { $0.higher = higher } }
             HeightHere(model: model)
         }
@@ -127,7 +142,7 @@ struct CloseUpView: View {
                 wide(Button { model.editor.apply(fix) } label: { filling(fix.title) }.buttonStyle(.borderedProminent))
             }
         } else if let climbs = model.route?.climbs, climbs > 0 {
-            Text("Climbs in \(count(climbs, "place")) to stay 4 m clear.").fixedSize(horizontal: false, vertical: true)
+            Text("Climbs in \(count(climbs, "place")) to stay \(metres(model.site?.clearance ?? 0)) clear.").fixedSize(horizontal: false, vertical: true)
         }
         if let problem = model.problem { Text(problem).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
         survey
@@ -138,16 +153,30 @@ struct CloseUpView: View {
     @ViewBuilder private var survey: some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(alignment: .firstTextBaseline) {
-                Text(surveyed.map { "LiDAR, \($0.formatted(.dateTime.month(.wide).year()))" } ?? "LiDAR with no date")
+                Text(source)
                 Spacer(minLength: 4)
-                Button("Replace") { model.chooseLiDAR() }.buttonStyle(.borderless)
+                Menu("Replace") {
+                    if SiteModel.canUseFootage { Button("Add Footage") { model.chooseFootage() } }
+                    Button("Add LiDAR File") { model.chooseLiDAR() }
+                }
+                .menuStyle(.borderlessButton).fixedSize()
             }
-            Text("Check for wires, and for anything built or grown since.\(model.site?.isGridGuessed == true ? " This file doesn’t say which map grid it uses, so all of it could be 2 m out." : "")")
-                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if model.site?.isFootage == true {
+                Text("Footage doesn’t show wires and can miss branches. Look for both, and for anything new, before you fly.").fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text("Check for wires, and for anything built or grown since.\(model.site?.isGridGuessed == true ? " This file doesn’t say which map grid it uses, so all of it could be 2 m out." : "")")
+                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 
-    private var surveyed: Date? { if case .lidar(let date) = model.site?.source { date } else { nil } }
+    private var source: String {
+        switch model.site?.source {
+        case .footage(let flown): "Footage, \(flown.formatted(date: .abbreviated, time: .omitted))"
+        case .lidar(let surveyed?): "LiDAR, \(surveyed.formatted(.dateTime.month(.wide).year()))"
+        case .lidar(nil), nil: "LiDAR with no date"
+        }
+    }
 
     // MARK: Pieces
 

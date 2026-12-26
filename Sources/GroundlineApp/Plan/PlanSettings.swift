@@ -15,6 +15,8 @@ struct PlanSettings: View {
     let send: (PlannerView.Sending) -> Void
     let addFootage: () -> Void
     let showCloseUps: () -> Void
+    /// How much of a model for them is made.
+    let making: Double?
     /// The drone new plans start with.
     @AppStorage("aircraft") private var lastAircraftID = "mini5pro"
     @State private var showsMore = false
@@ -31,7 +33,7 @@ struct PlanSettings: View {
                             HStack {
                                 Text("Close-ups").foregroundStyle(.secondary)
                                 Spacer()
-                                Button(editor.closeUps.map { "\(metres($0.distance)) Away" } ?? "Add") { showCloseUps() }
+                                Button(making.map { "Making Model, \(percent($0))" } ?? editor.closeUps.map { "\(metres($0.distance)) Away" } ?? "Add") { showCloseUps() }.monospacedDigit()
                             }
                         }
                         Button(showsMore ? "Fewer Settings" : "More Settings") { showsMore.toggle() }
@@ -523,8 +525,9 @@ extension Mission {
         let low = Set(flights.flatMap(\.waypoints).filter { $0.aboveGround < clearance && !$0.isClose }.compactMap(\.pass)).filter { $0 < rings }.sorted().map { $0 + 1 }
         let isRun = low.count > 2 && low[low.count - 1] - low[0] == low.count - 1
         let passes = low.isEmpty ? "" : isRun ? "\(name)s \(low[0]) to \(low[low.count - 1])" : low.count > 1 ? "\(name)s \(low.map(String.init).formatted(.list(type: .and)))" : "\(name) \(low[0])"
-        if closeUps?.passes.isEmpty == false {
-            return "\(low.isEmpty ? "Close-ups" : "\(passes)\(low.count > 1 && !isRun ? "," : "") and the close-ups") fly below \(metres(clearance)). LiDAR can miss wires and anything new, so check for both."
+        if let closeUps, !closeUps.passes.isEmpty {
+            let dangers = closeUps.isFromFootage ? "Footage doesn’t show wires and can miss branches, so look for both and for anything new." : "LiDAR can miss wires and anything new, so check for both."
+            return "\(low.isEmpty ? "Close-ups" : "\(passes)\(low.count > 1 && !isRun ? "," : "") and the close-ups") fly below \(metres(clearance)). \(dangers)"
         }
         guard !low.isEmpty else { return nil }
         let dangers = if case .tower = plan.route { "trees, buildings, wires and guy ropes" } else { "trees, buildings and wires" }

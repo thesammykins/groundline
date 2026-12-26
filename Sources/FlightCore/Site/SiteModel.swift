@@ -24,6 +24,16 @@ public struct SiteModel: Sendable, Equatable {
     /// In metres.
     public static let cell = 0.5
 
+    /// Whether it was made from footage, rather than a survey.
+    public var isFootage: Bool { if case .footage = source { true } else { false } }
+    /// What the pilot calls it.
+    var name: String { isFootage ? "footage" : "LiDAR" }
+
+    /// Metres to keep from trees, sheds, wires and the building itself. The drone finds a place to about a metre and a survey is good to
+    /// 20 cm, so the rest is for what has grown since and what the survey missed. Footage puts everything as far out as the drone was that
+    /// day, which was 1.4 m for a real house, so it takes 6 m to be 4 m clear.
+    public var clearance: Double { isFootage ? 6 : 4 }
+
     /// From the middle to an edge, in metres.
     public var reach: Double { Double(side - 1) / 2 * Self.cell }
 

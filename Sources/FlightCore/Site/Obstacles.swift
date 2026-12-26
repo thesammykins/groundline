@@ -16,6 +16,9 @@ struct Obstacles: Sendable {
         (self.site, shift, self.home) = (site, takeOff, home)
     }
 
+    /// Metres to keep from all of it.
+    var clearance: Double { site.clearance }
+
     /// How tall what stands over take-off is. Nil on open ground, which is also the only place the survey is sure of the ground's height.
     var overTakeOff: Double? {
         var tallest: Double?
@@ -34,10 +37,10 @@ struct Obstacles: Sendable {
     /// The closest thing there is, when anything is closer than a drone should get, and how tall it is.
     func nearest(to p: Point, up: Double) -> (away: Double, height: Double)? {
         var best: (away: Double, height: Double)?
-        site.near(p + shift, CloseUps.clearance) { cell, across in
+        site.near(p + shift, clearance) { cell, across in
             guard site.isTall(cell), let top = site.height(of: cell) else { return }
             let away = hypot(across, max(up + home - top, 0))
-            if away < best?.away ?? CloseUps.clearance { best = (away, top - Double(site.ground[cell])) }
+            if away < best?.away ?? clearance { best = (away, top - Double(site.ground[cell])) }
         }
         return best
     }

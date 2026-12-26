@@ -5,8 +5,10 @@ import UniformTypeIdentifiers
 /// One folder of images for a splat or a model, with the place each was taken in its EXIF and in `positions.csv`.
 public struct FootageExport: Sendable {
     public let folder: URL
-    public let images: Int
+    /// What each image is called, in the order they were asked for.
+    let names: [String]
     public let bytes: Int
+    public var images: Int { names.count }
 
     public enum Problem: LocalizedError {
         case noRoom(Int)
@@ -23,8 +25,8 @@ public struct FootageExport: Sendable {
     }
 
     /// Makes `name` inside `parent`, or "name 2" when there is one already. Leaves nothing behind when it fails or is cancelled.
-    /// `progress` is given how many images are done.
-    public static func save(_ footage: Footage, _ shots: [Footage.Shot], as name: String, lens: Lens, in parent: URL,
+    /// `longest` makes the images smaller, in pixels along the longer side. `progress` is given how many images are done.
+    public static func save(_ footage: Footage, _ shots: [Footage.Shot], as name: String, lens: Lens, in parent: URL, longest: Int? = nil,
                             progress: @escaping @Sendable (Int) -> Void) async throws -> FootageExport {
         let files = footage.files, manager = FileManager.default
         for index in Set(shots.map(\.file)) where !manager.isReadableFile(atPath: files[index].url.path) {
@@ -38,20 +40,20 @@ public struct FootageExport: Sendable {
 
         let folder = free(name, in: parent)
         do {
-            let bytes = try await write(footage, shots, lens: lens, to: folder, progress: progress)
-            return FootageExport(folder: folder, images: shots.count, bytes: bytes)
+            let (names, bytes) = try await write(footage, shots, lens: lens, longest: longest, to: folder, progress: progress)
+            return FootageExport(folder: folder, names: names, bytes: bytes)
         } catch {
             try? manager.removeItem(at: folder)
             throw error
         }
     }
 
-    private static func write(_ footage: Footage, _ shots: [Footage.Shot], lens: Lens, to folder: URL,
-                              progress: @Sendable (Int) -> Void) async throws -> Int {
+    private static func write(_ footage: Footage, _ shots: [Footage.Shot], lens: Lens, longest: Int?, to folder: URL,
+                              progress: @Sendable (Int) -> Void) async throws -> (names: [String], bytes: Int) {
         let images = folder.appending(path: "images")
         try FileManager.default.createDirectory(at: images, withIntermediateDirectories: true)
         // Metres above sea level come from the ground at take-off, because a drone can be tens of metres out.
-        var table = ["image,latitude,longitude,altitude,height_above_takeoff,\(footage.course.noun),source,source_seconds"], bytes = 0
+        var table = ["image,latitude,longitude,altitude,height_above_takeoff,\(footage.course.noun),source,source_seconds"], names: [String] = [], bytes = 0
         var generators: [Int: AVAssetImageGenerator] = [:], used: Set<String> = []
         for (index, shot) in shots.enumerated() {
             try Task.checkCancellation()
@@ -62,6 +64,7 @@ public struct FootageExport: Sendable {
                 let generator = generators[shot.file] ?? {
                     let generator = AVAssetImageGenerator(asset: AVURLAsset(url: file.url))
                     generator.appliesPreferredTrackTransform = true
+                    if let longest { generator.maximumSize = CGSize(width: longest, height: longest) }
                     (generator.requestedTimeToleranceBefore, generator.requestedTimeToleranceAfter) = (.zero, .zero)
                     return generator
                 }()
@@ -76,9 +79,15 @@ public struct FootageExport: Sendable {
                 let name = used.contains(source) ? "\(file.url.deletingPathExtension().lastPathComponent)-\(index + 1).\(file.url.pathExtension)" : source
                 used.insert(name)
                 image = images.appending(path: name)
-                try FileManager.default.copyItem(at: file.url, to: image)
-                altitude = Photo(file.url)?.altitude ?? altitude
+                if let longest {
+                    guard let small = small(file.url, longest) else { throw Problem.unreadable(source) }
+                    try write(small, to: image, place: place, altitude: altitude, taken: file.taken, lens: lens)
+                } else {
+                    try FileManager.default.copyItem(at: file.url, to: image)
+                    altitude = Photo(file.url)?.altitude ?? altitude
+                }
             }
+            names.append(image.lastPathComponent)
             bytes += (try? image.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
             table.append([image.lastPathComponent, String(format: "%.8f", place.latitude), String(format: "%.8f", place.longitude), String(format: "%.2f", altitude),
                           String(format: "%.2f", shot.up), shot.leg.map { "\(footage.course.legs[$0].number)" } ?? "", quoted(source),
@@ -86,7 +95,12 @@ public struct FootageExport: Sendable {
             progress(index + 1)
         }
         try Data((table.joined(separator: "\r\n") + "\r\n").utf8).write(to: folder.appending(path: "positions.csv"))
-        return bytes
+        return (names, bytes)
+    }
+
+    private static func small(_ photo: URL, _ longest: Int) -> CGImage? {
+        let options = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceThumbnailMaxPixelSize: longest] as [CFString: Any]
+        return CGImageSourceCreateWithURL(photo as CFURL, nil).flatMap { CGImageSourceCreateThumbnailAtIndex($0, 0, options as CFDictionary) }
     }
 
     private static func write(_ frame: CGImage, to url: URL, place: Coordinate, altitude: Double, taken: Date?, lens: Lens) throws {

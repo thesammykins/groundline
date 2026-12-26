@@ -145,7 +145,7 @@ public enum FlightIssue: Error, Sendable, Equatable {
     case aboveCeiling(Double, limit: Double, waypoint: Int)
     case belowClearance(Double, limit: Double, waypoint: Int)
     /// How far from something, and how tall that is.
-    case tooClose(Double, to: Double, waypoint: Int)
+    case tooClose(Double, to: Double, limit: Double, waypoint: Int)
     case belowTakeOff(Double, waypoint: Int)
     /// How tall whatever stands there is.
     case takeOffCovered(Double)
@@ -163,7 +163,7 @@ public enum FlightIssue: Error, Sendable, Equatable {
 
     private var waypoint: Int? {
         switch self {
-        case .aboveCeiling(_, _, let at), .belowClearance(_, _, let at), .tooClose(_, _, let at), .belowTakeOff(_, let at), .noGroundData(let at): at
+        case .aboveCeiling(_, _, let at), .belowClearance(_, _, let at), .tooClose(_, _, _, let at), .belowTakeOff(_, let at), .noGroundData(let at): at
         case .takeOffCovered, .beyondDJILimit, .tooManyWaypoints, .tooLong, .inZone: nil
         }
     }
@@ -178,8 +178,8 @@ public enum FlightIssue: Error, Sendable, Equatable {
             "Reaches \(m(height.rounded(.up))) above the ground. The limit here is \(m(limit))."
         case .belowClearance(let height, let limit, _):
             "Drops to \(m(height.rounded(.down))) above the ground. The least here is \(m(limit))."
-        case .tooClose(let away, let height, _):
-            "Comes within \(m(away.rounded(.up))) of something \(m(height)) tall. Keep \(m(CloseUps.clearance)) away."
+        case .tooClose(let away, let height, let limit, _):
+            "Comes within \(m(away.rounded(.up))) of something \(m(height)) tall. Keep \(m(limit)) away."
         case .belowTakeOff:
             "The drone can’t fly below where it takes off, and this route does. Take off from lower ground."
         case .takeOffCovered(let height):
