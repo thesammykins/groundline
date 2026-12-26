@@ -331,10 +331,10 @@ struct SendView: View {
         } else if let slots = model.slots {
             ScrollView {
                 VStack(spacing: 0) {
-                    ForEach(newRows, id: \.self) { flight in
+                    ForEach(topRows, id: \.self) { flight in
                         row(flight: flight, title: model.name(of: flight), points: model.mission.flights[flight].waypoints.count, date: nil)
                     }
-                    ForEach(slots) { slot in
+                    ForEach(slots.filter { slot in model.flight(on: slot).map { !topRows.contains($0) } ?? true }) { slot in
                         let flight = model.flight(on: slot), isSent = flight.map(model.sent.contains) ?? false
                         let name = flight.flatMap { model.isOwn(slot.id) || isSent && model.changedList ? model.name(of: $0) : nil } ?? model.ownName(of: slot.id)
                         row(flight: flight, title: name ?? (isSent ? "Just now" : slot.title),
@@ -342,7 +342,7 @@ struct SendView: View {
                     }
                 }
                 .padding(4)
-                .animation(.easeOut(duration: 0.25), value: newRows)
+                .animation(.easeOut(duration: 0.25), value: topRows)
             }
             .scrollBounceBehavior(.basedOnSize)
         } else if let trouble = model.trouble {
@@ -352,9 +352,10 @@ struct SendView: View {
         }
     }
 
-    /// New missions, as the pilot plans them and then as each one arrives.
-    private var newRows: [Int] {
+    /// New missions, as the pilot plans them and then as each one arrives. DJI Fly moves the ones it updates up to join them.
+    private var topRows: [Int] {
         model.picks.indices.filter { flight in
+            if model.sent.contains(flight), model.changesList || model.changedList { return true }
             guard model.picks[flight] == .new else { return false }
             if case .sending(flight, _) = model.phase { return true }
             return isChoosing || model.sent.contains(flight)
