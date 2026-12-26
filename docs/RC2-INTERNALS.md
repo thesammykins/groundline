@@ -67,7 +67,7 @@ CREATE TABLE `way_point_main_table` (
 | `elapsedTimeSec` | Flying time in seconds (inferred) |
 | `wpVoyage` | Length in metres |
 | `lastSyncTime` | When DJI Fly last uploaded it, or -1 |
-| `deleteTime` | -1, for not deleted (inferred) |
+| `deleteTime` | -1, or when it was deleted. See [Deleting a mission](#deleting-a-mission) |
 | `pointPosition` | `[{"a":…,"b":…},…]`, where `a` is latitude and `b` is longitude |
 
 DJI Fly reads the table again each time the list opens. Its own query is
@@ -98,6 +98,18 @@ monkey -p dji.go.v5 -c android.intent.category.LAUNCHER 1
 
 Use a plain `INSERT` and `UPDATE`. After `INSERT OR REPLACE`, SQLite's `changes()` is 1 whether it added a row or replaced one, so
 there is no way to tell which happened.
+
+### Deleting a mission
+
+In DJI Fly's History, the tick at the top right selects missions and the bin deletes them. It asks first: "Flight tasks will be deleted from
+both local and cloud storage". We deleted five test missions that way with automatic sync on:
+
+1. DJI Fly sets `deleteTime` and `updateTime` to now, and removes the mission's folder and its picture. The row is still there, but the
+   list no longer shows it.
+2. The row itself goes 1.4 to 2.4 seconds later, once the account has confirmed (inferred: the log doesn't show the request).
+
+They didn't come back after DJI Fly restarted and synced again. We haven't tried this with no internet, or removing only the row or only
+the folder.
 
 ### Replacing only the file
 
@@ -254,7 +266,8 @@ and as `2CA3:1021` after 28, then dropped out once more when `adbd` restarted, a
 
 - The full 30-minute timer in our old script.
 - Not sending while a drone is connected. That has only been tested on a simulated RC 2.
-- Deleting an added mission in DJI Fly, and flying one.
+- Flying an added mission.
+- Deleting a mission in DJI Fly with no internet.
 - Any other controller, system build or DJI Fly version.
 - Once, Waypoint disappeared from DJI Fly after it restarted with the drone on. It came back 3 seconds after the drone reconnected. We
   don't know why.
