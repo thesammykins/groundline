@@ -76,7 +76,7 @@ public struct FlightRecord: Sendable, Codable {
         isVideo = footage.isVideo
         legs = course.legs.indices.map { index in
             let leg = course.legs[index], here = shots.filter { $0.leg == index }
-            return Leg(number: leg.number, closeUp: leg.closeUp == nil ? nil : course.name(of: index).lowercased(), tilt: course.node(at: (leg.along.lowerBound + leg.along.upperBound) / 2).tilt.rounded(), starts: spot(at: leg.along.lowerBound),
+            return Leg(number: leg.number, closeUp: leg.closeUp == nil ? nil : course.name(of: index).lowercased(), tilt: course.node(at: (leg.along.lowerBound + leg.along.upperBound) / 2).tilt.rounded(), starts: footage.first(of: index).map { spot($0.point, $0.up) } ?? spot(at: leg.along.lowerBound),
                        clips: footage.clips(of: index).map { .init(file: name($0.file), from: ($0.from * 10).rounded() / 10, to: ($0.to * 10).rounded() / 10) },
                        photosPlanned: leg.photos, photosTaken: footage.isVideo ? 0 : here.count,
                        missing: footage.gaps.filter { $0.leg == index }.map {
@@ -89,16 +89,25 @@ public struct FlightRecord: Sendable, Codable {
 
     private static let folder = URL.applicationSupportDirectory.appending(path: "Groundline/Flights")
 
-    /// Keeps one for each time a plan was flown, so adding the same footage again replaces it.
+    private var images: Int { legs.reduce(0) { $0 + $1.images.count } }
+
+    /// Keeps one for each time a plan was flown. Adding the same footage again replaces it, unless less of it fits now.
     public func save() throws {
+        // How much of it fits can change when the first of it was taken. A card is used again, so the same names on another day are something else.
+        let same = Self.saved().filter { _, last in
+            abs(last.flown.timeIntervalSince(flown)) < 1 || abs(last.flown.timeIntervalSince(flown)) < 86_400 && !Set(last.paths.values).isDisjoint(with: paths.values)
+        }
+        guard !same.contains(where: { $0.record.images > images }) else { return }
         try FileManager.default.createDirectory(at: Self.folder, withIntermediateDirectories: true)
+        for (file, _) in same { try FileManager.default.removeItem(at: file) }
         try JSONEncoder().encode(self).write(to: Self.folder.appending(path: "\(Int(flown.timeIntervalSince1970)).json"), options: .atomic)
     }
 
-    /// Every flight kept, the newest first.
-    public static func all() -> [FlightRecord] {
+    private static func saved() -> [(file: URL, record: FlightRecord)] {
         ((try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? [])
-            .compactMap { try? JSONDecoder().decode(FlightRecord.self, from: Data(contentsOf: $0)) }
-            .sorted { $0.flown > $1.flown }
+            .compactMap { file in (try? JSONDecoder().decode(FlightRecord.self, from: Data(contentsOf: file))).map { (file, $0) } }
     }
+
+    /// Every flight kept, the newest first.
+    public static func all() -> [FlightRecord] { saved().map(\.record).sorted { $0.flown > $1.flown } }
 }

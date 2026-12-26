@@ -2,9 +2,9 @@ import Foundation
 
 /// A plan worked out over real ground, ready to check and write.
 public struct Mission: Sendable {
-    public let flights: [Flight]
+    public internal(set) var flights: [Flight]
     /// Which flights each battery flies, in order. Flights often end at the most waypoints one can have, long before the battery does.
-    public let batteries: [Range<Int>]
+    public internal(set) var batteries: [Range<Int>]
     public let elevation: ElevationSource
     public let camera: CameraSettings
     /// Nil for routes other than surveys.
@@ -81,6 +81,9 @@ public struct Flight: Sendable {
     public let photos: Int?
     /// Where the timer takes a timed survey's photos.
     public let timed: [TimedPhoto]
+
+    /// Whether this is a flight of close-ups, which never share one with rings.
+    public var isClose: Bool { waypoints.contains(where: \.isClose) }
 
     /// How many of the photos are on a map's cross, with the camera tilted.
     public var photosOnCross: Int {

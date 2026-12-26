@@ -55,6 +55,8 @@ struct PlanSettings: View {
         }
         .controlSize(.small)
         .font(.callout)
+        // Undoing a choice of drone counts too.
+        .onChange(of: editor.plan?.aircraftID) { _, id in if let id { lastAircraftID = id } }
     }
 
     // MARK: Settings
@@ -62,7 +64,6 @@ struct PlanSettings: View {
     @ViewBuilder private func camera(_ plan: FlightPlan) -> some View {
         menu("Drone", selection: plan.aircraftID, from: Aircraft.all.map { ($0.id, $0.name) }) { id in
             editor.setAircraft(id)
-            lastAircraftID = id
         }
         if let camera = editor.camera, camera.aircraft.lenses.count > 1 {
             choice("Lens", selection: camera.lens.id, from: camera.aircraft.lenses.map { ($0.id, "\($0.id) mm") }) { editor.setLens($0) }

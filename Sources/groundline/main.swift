@@ -35,8 +35,9 @@ do {
     let arguments = Array(CommandLine.arguments.dropFirst())
     switch arguments.first {
     case "plan" where arguments.count >= 2:
-        let (plan, mission, zones, _) = try await load(arguments[1])
-        print("\(plan.name): \(mission.flights.count) flight\(mission.flights.count == 1 ? "" : "s") on \(mission.batteries.count) batter\(mission.batteries.count == 1 ? "y" : "ies"), ground from \(mission.elevation)")
+        let (plan, mission, zones, ground) = try await load(arguments[1])
+        let source = ground.isSurveyed ? ground.site?.isFootage == true ? "its footage" : "its LiDAR" : "\(mission.elevation)"
+        print("\(plan.name): \(mission.flights.count) flight\(mission.flights.count == 1 ? "" : "s") on \(mission.batteries.count) batter\(mission.batteries.count == 1 ? "y" : "ies"), ground from \(source)")
         if let survey = mission.survey {
             print((survey.bearing.map { String(format: "lines on %.0f°, ", $0) } ?? "")
                 + String(format: "%.1f cm per pixel, a photo covers %.0f × %.0f m, %.1f m/s", survey.pixel * 100,
@@ -88,7 +89,7 @@ do {
         print("Sent and checked. Close DJI Fly on the controller and open it again, or it may still show the old flight. The mission it replaced is at \(backup.path(percentEncoded: false))")
     case "footage" where arguments.count >= 3:
         let (plan, mission, _, ground) = try await load(arguments[1])
-        let footage = try await Footage(Footage.files(in: [URL(filePath: arguments[2])]), on: Course(plan, mission, over: ground))
+        let footage = try await Footage(Footage.files(in: [URL(filePath: arguments[2])]), of: plan, mission, over: ground)
         for file in footage.files {
             let fit = switch file.fit {
             case .used(let legs): legs.isEmpty ? "between" : legs.map { footage.course.name(of: $0) }.joined(separator: ", ")

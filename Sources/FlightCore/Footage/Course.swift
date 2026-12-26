@@ -42,6 +42,8 @@ public struct Course: Sendable {
     public let legs: [Leg]
     /// "ring", "row", "line" or "route".
     public let noun: String
+    /// The flights it is made of.
+    public let mission: Mission
     /// Metres from take-off.
     public let frame: LocalFrame
     /// Ground height at take-off, above sea level.
@@ -132,7 +134,7 @@ public struct Course: Sendable {
             along += 1
             seconds += 10
         }
-        (self.nodes, self.legs, self.noun, self.frame, self.flights) = (nodes, legs, noun, frame, flights)
+        (self.nodes, self.legs, self.noun, self.mission, self.frame, self.flights) = (nodes, legs, noun, mission, frame, flights)
         home = ground.ground(at: plan.takeOff) ?? 0
     }
 

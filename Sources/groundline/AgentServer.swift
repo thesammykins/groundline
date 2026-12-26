@@ -82,7 +82,8 @@ enum AgentServer {
             return ["flights": .list(zip(records, names).map { record, name in
                 var flight: [String: JSON] = ["flight": .text(name), "captured": .text(record.kind), "flown": .text(record.flown.formatted(.iso8601.year().month().day()))]
                 if record.noun != "route" { flight[record.noun + "s"] = .number(Double(record.legs.count { $0.closeUp == nil })) }
-                if record.legs.contains(where: { $0.closeUp != nil }) { flight["closeUps"] = .list(record.legs.compactMap(\.closeUp).map(JSON.text)) }
+                let closeUps = record.legs.filter { !$0.images.isEmpty }.compactMap(\.closeUp)
+                if !closeUps.isEmpty { flight["closeUps"] = .list(closeUps.map(JSON.text)) }
                 if record.isVideo { flight["clips"] = .list(Set(record.legs.flatMap(\.clips).map(\.file)).sorted().map(JSON.text)) } else {
                     flight["photos"] = .number(Double(record.legs.reduce(0) { $0 + $1.photosTaken }))
                 }
@@ -101,7 +102,10 @@ enum AgentServer {
         var legs = record.legs
         if let number = arguments["number"]?.number, record.noun != "route" {
             legs = legs.filter { Double($0.number) == number }
-            guard !legs.isEmpty else { throw Refusal(code: 0, message: "This flight has \(record.legs.count) \(record.noun)s.") }
+            let closeUps = record.legs.count { $0.closeUp != nil }, counts = [(record.legs.count - closeUps, record.noun), (closeUps, "close-up")]
+            guard !legs.isEmpty else {
+                throw Refusal(code: 0, message: "This flight has \(counts.filter { $0.0 > 0 }.map { "\($0.0) \($0.1)\($0.0 == 1 ? "" : "s")" }.joined(separator: " and ")).")
+            }
         }
 
         /// Where something is, as metres from take-off or as a place on the map.

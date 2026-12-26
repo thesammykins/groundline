@@ -199,7 +199,7 @@ final class CloseUpModel {
         await editor.settle()
         guard let orbit, let plan = editor.plan, let mission = editor.mission, let ground = editor.ground else { return }
         find(.matching(0)) { tell in
-            let footage = try await Footage(Footage.files(in: places), on: Course(plan, mission, over: ground)) { tell(.matching($0)) }
+            let footage = try await Footage(Footage.files(in: places), of: plan, mission, over: ground) { tell(.matching($0)) }
             tell(.making(0))
             // Keeps the Mac awake for it.
             let activity = ProcessInfo.processInfo.beginActivity(options: .userInitiated, reason: "Making a model from footage")

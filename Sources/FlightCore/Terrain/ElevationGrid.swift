@@ -19,7 +19,7 @@ public struct ElevationGrid: Sendable {
     /// How far the site's heights are below these.
     private var lift = 0.0
     /// Whether the ground comes from the site's own survey.
-    private(set) var isSurveyed = false
+    public private(set) var isSurveyed = false
 
     /// A survey of the site is at least as good as the best national one.
     public var source: ElevationSource { isSurveyed ? .lidar5m : base }

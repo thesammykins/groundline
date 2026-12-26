@@ -15,7 +15,8 @@ final class FootageModel {
 
     let plan: FlightPlan
     let mission: Mission
-    let course: Course
+    /// The plan as it was flown, once there is footage to tell.
+    private(set) var course: Course
     let ground: ElevationGrid
 
     private(set) var step = Step.reading(0)
@@ -72,11 +73,11 @@ final class FootageModel {
         work?.cancel()
         work = Task {
             do {
-                let found = try await Footage(Footage.files(in: places), on: course) { done in
+                let found = try await Footage(Footage.files(in: places), of: plan, mission, over: ground) { done in
                     Task { @MainActor in if case .reading(let last) = self.step, done > last { self.step = .reading(done) } }
                 }
                 try Task.checkCancellation()
-                footage = found
+                (footage, course) = (found, found.course)
                 shots = found.shots(share)
                 step = .looking
                 time = shots.first?.seconds ?? 0
@@ -191,10 +192,10 @@ extension FootageModel {
         if footage.isVideo {
             for file in footage.files { if case .used(let legs) = file.fit, file.isVideo { rows.append((file.url.lastPathComponent, names(of: legs).capitalizedFirst, true)) } }
         } else {
-            for flight in mission.flights.indices {
+            for flight in course.mission.flights.indices {
                 let legs = course.legs.indices.filter { course.legs[$0].flight == flight }
                 let taken = footage.shots().count { $0.leg.map(legs.contains) == true }, planned = legs.reduce(0) { $0 + course.legs[$1].photos }
-                let title = mission.label(of: flight).map { "\($0), \(names(of: legs))" } ?? names(of: legs).capitalizedFirst
+                let title = course.mission.label(of: flight).map { "\($0), \(names(of: legs))" } ?? names(of: legs).capitalizedFirst
                 rows.append((title, taken < planned ? "\(taken) of \(planned)" : count(taken, "photo"), true))
             }
         }

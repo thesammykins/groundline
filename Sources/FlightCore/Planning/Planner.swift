@@ -110,6 +110,22 @@ public enum Planner {
                        wayHome: home.worst, lowestWayHome: home.lowest, closeUps: closeUps, closeUpProblem: closeUpProblem)
     }
 
+    /// What was flown for a plan whose site has been added, as far as footage can tell, the least of it first. The site lowers the rings, so ones
+    /// flown before it was added were higher. Close-ups are flown after the rings, by themselves, or not yet.
+    static func flown(_ plan: FlightPlan, _ mission: Mission, over elevation: ElevationGrid) -> [Mission] {
+        guard case .orbit(var orbit) = plan.route, elevation.site != nil, let aircraft = Aircraft.all.first(where: { $0.id == plan.aircraftID }) else { return [mission] }
+        var bare = plan, ground = elevation
+        orbit.closeUps = nil
+        (bare.route, ground.site) = (.orbit(orbit), nil)
+        let rings = mission.flights.filter { !$0.isClose }, closeUps = mission.flights.filter(\.isClose)
+        let before = (try? Planner.mission(for: bare, over: ground, avoiding: nil))?.flights ?? rings
+        return [rings, before, closeUps, rings + closeUps, before + closeUps].filter { !$0.isEmpty }.map { flights in
+            var flown = mission
+            (flown.flights, flown.batteries) = (flights, share(flights, lasting: aircraft.plannedMinutes))
+            return flown
+        }
+    }
+
     /// Between two flights on one battery, in minutes. The drone waits on the ground, switched on, while the pilot opens the next mission.
     private static let turnaround = 1.0
 

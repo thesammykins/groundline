@@ -142,7 +142,7 @@ struct CloseUpView: View {
                 wide(Button { model.editor.apply(fix) } label: { filling(fix.title) }.buttonStyle(.borderedProminent))
             }
         } else if let climbs = model.route?.climbs, climbs > 0, let clearance = model.clearance {
-            Text("Climbs in \(count(climbs, "place")) to stay \(tenths(clearance.metres)) clear\(clearance.fromPlants > clearance.metres ? ", and \(tenths(clearance.fromPlants)) from trees" : "").").fixedSize(horizontal: false, vertical: true)
+            Text("Climbs in \(count(climbs, "place")) to stay \(tenths(clearance.metres)) clear\(model.site?.isFootage == true ? " of what the footage shows" : clearance.fromPlants > clearance.metres ? ", and \(tenths(clearance.fromPlants)) from trees" : "").").fixedSize(horizontal: false, vertical: true)
         }
         if let problem = model.problem { Text(problem).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
         survey

@@ -69,20 +69,41 @@ public struct Footage: Sendable {
     /// Longest a clip can be away from the route without it being a gap, in seconds.
     private static let pause = 1.5
 
-    /// Holds files against the course. `progress` goes from 0 to 1. Throws only when cancelled.
-    public init(_ urls: [URL], on course: Course, progress: @Sendable (Double) -> Void = { _ in }) async throws {
-        var clips: [(clip: Clip, coarse: [Fix], flights: ClosedRange<Int>?)] = [], photos: [Photo] = [], unplaced: [File] = []
+    /// What the files say, before any of it is held against a course.
+    private struct Card {
+        var clips: [(clip: Clip, positions: [Clip.Position])] = [], photos: [Photo] = [], unplaced: [File] = []
+        /// Every fifth of a second, for the clips that turned out to be part of a course.
+        var fine: [Int: [Clip.Position]] = [:]
+    }
+
+    /// Holds files against a plan, the way it was flown when they were taken. `progress` goes from 0 to 1. Throws only when cancelled.
+    public init(_ urls: [URL], of plan: FlightPlan, _ mission: Mission, over ground: ElevationGrid, progress: @Sendable (Double) -> Void = { _ in }) async throws {
+        var card = Card()
         for (index, url) in urls.enumerated() {
             try Task.checkCancellation()
             let isVideo = Self.videos.contains(url.pathExtension.lowercased())
             if isVideo, let clip = Clip(url), let positions = try? clip.positions(every: 1), !positions.isEmpty {
-                clips.append((clip, Self.fixes(positions, course), nil))
-            } else if !isVideo, let photo = Photo(url) { photos.append(photo) } else {
-                unplaced.append(File(url: url, isVideo: isVideo, taken: nil, fit: .noPosition))
+                card.clips.append((clip, positions))
+            } else if !isVideo, let photo = Photo(url) { card.photos.append(photo) } else {
+                card.unplaced.append(File(url: url, isVideo: isVideo, taken: nil, fit: .noPosition))
             }
             progress(Double(index + 1) / Double(urls.count))
         }
-        clips.sort { $0.clip.started < $1.clip.started }
+        card.clips.sort { $0.clip.started < $1.clip.started }
+        card.photos.sort { ($0.taken, $0.url.lastPathComponent) < ($1.taken, $1.url.lastPathComponent) }
+        // Nothing it doesn't show counts as missing unless something else from the same flights is there.
+        var best: (footage: Footage, images: Int)?
+        for flown in Planner.flown(plan, mission, over: ground) {
+            let footage = try Footage(&card, on: Course(plan, flown, over: ground)), images = footage.shots().count
+            if images > best?.images ?? -1 { best = (footage, images) }
+        }
+        // With nothing from this plan, it is held against all of it as it is now.
+        self = if let best, best.images > 0 { best.footage } else { try Footage(&card, on: Course(plan, mission, over: ground)) }
+    }
+
+    private init(_ card: inout Card, on course: Course) throws {
+        var clips = card.clips.map { (clip: $0.clip, coarse: Self.fixes($0.positions, course), flights: ClosedRange<Int>?.none) }
+        let photos = card.photos, unplaced = card.unplaced
         var flown: Set<Int> = []
         for index in clips.indices {
             try Task.checkCancellation()
@@ -111,7 +132,8 @@ public struct Footage: Sendable {
         // Every fifth of a second for the clips that are part of this, which are big files on a slow card.
         var tracks: [Int: [Fix]] = [:]
         for index in clips.indices {
-            guard let flights = clips[index].flights, let positions = try? clips[index].clip.positions(every: 0.2) else { continue }
+            guard let flights = clips[index].flights, let positions = card.fine[index] ?? (try? clips[index].clip.positions(every: 0.2)) else { continue }
+            card.fine[index] = positions
             let nodes = course.nodes[course.flights[flights.lowerBound].lowerBound..<course.flights[flights.upperBound].upperBound]
             tracks[index] = Self.refine(Self.fixes(positions, course), from: clips[index].coarse, along: nodes)
         }
@@ -137,7 +159,6 @@ public struct Footage: Sendable {
                         track: track.filter { $0.along != nil })
         }
 
-        photos.sort { ($0.taken, $0.url.lastPathComponent) < ($1.taken, $1.url.lastPathComponent) }
         let (shots, fits) = Self.place(photos, on: course)
         let count = files.count
         files += zip(photos, fits).map { File(url: $0.url, isVideo: false, taken: $0.taken, fit: $1) } + unplaced
@@ -204,6 +225,13 @@ public struct Footage: Sendable {
                         point: a.point + (b.point - a.point) * t, up: a.up + (b.up - a.up) * t)
         }
         return nil
+    }
+
+    /// The first of a leg that was filmed, or the first photo on it.
+    public func first(of leg: Int) -> Shot? {
+        let range = course.legs[leg].along
+        guard isVideo else { return photos.first { $0.leg == leg } }
+        return files.compactMap { $0.track.first { range.contains($0.along!) }?.along }.min().flatMap(shot(at:))
     }
 
     /// The clips that show a leg, and from when to when in each.

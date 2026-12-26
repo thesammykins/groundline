@@ -174,6 +174,9 @@ the place is rounded to within 15 cm. The table has all of it.
 - **Files are matched by where the drone was**, never by name or date. `Course` is the plan as the drone flies it, cut into its rings, rows
   or lines. `Footage` finds the way along it that stays closest to what the drone recorded, within 3 m and without going back. Rows that
   share their places are told apart by the camera's tilt.
+- **Adding LiDAR or footage of the site can lower rings that were already flown**, because the ground is known better. `Planner.flown` also
+  gives the rings as they were before that, and the footage goes with whichever shows more of it. Close-ups nobody has flown yet aren't
+  reported as missing.
 - **A clip's positions are in its `djmd` track**, a Protocol Buffers message for every frame. DJI doesn't document it. A number
   that is zero is left out, so a missing tilt is a level camera and not an unknown one.
 - **`djmd` heights above sea level can be tens of metres out.** Frames use the height above take-off, on the ground height there.
@@ -209,7 +212,7 @@ claude mcp add groundline -- /Applications/Groundline.app/Contents/Helpers/groun
   and "House" in place of an address. File names stay, and DJI puts the date and time in those.
 - Both settings are read before every answer, so turning one off works at once.
 - Adding footage saves what these tools read in `~/Library/Application Support/Groundline/Flights`, with coordinates, whether or not agents
-  are allowed. It stays on the Mac.
+  are allowed. It stays on the Mac. Adding the same flight again replaces what was saved, unless less of it fits the plan by then.
 
 ## Ground heights
 

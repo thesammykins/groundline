@@ -44,10 +44,10 @@ struct FlightScene: View {
             }
         }
         .clipped()
-        .task {
-            guard world == nil else { return }
+        // Again once the footage has said how the plan was flown.
+        .task(id: model.footage == nil) {
             // A wall from the drone's side of it.
-            if case .facade(let facade) = model.plan.route { turn = facade.facing + 30 }
+            if world == nil, case .facade(let facade) = model.plan.route { turn = facade.facing + 30 }
             world = World(model)
         }
         .accessibilityElement()
