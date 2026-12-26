@@ -108,8 +108,22 @@ both local and cloud storage". We deleted five test missions that way with autom
    list no longer shows it.
 2. The row itself goes 1.4 to 2.4 seconds later, once the account has confirmed (inferred: the log doesn't show the request).
 
-They didn't come back after DJI Fly restarted and synced again. We haven't tried this with no internet, or removing only the row or only
-the folder.
+They didn't come back after DJI Fly restarted and synced again. We haven't tried removing only the row or only the folder.
+
+With no internet, only the first step happens. DJI Fly deletes the mission from the account later, 1.2 to 1.7 seconds after its next
+sync starts.
+
+**Give a mission a new `missionID` if you add it again after it was deleted.** Under the old ID, what happens depends on that second step:
+
+- Deleted with internet, then added again: it works. The account took both uploads, and three more syncs deleted nothing.
+- Deleted without internet, then added again: DJI Fly shows it until the internet is back, then runs the delete it still owed and the
+  mission vanishes. This happened both times we tried it. The missions came back when we next opened History with internet.
+  Once, restarting DJI Fly before the internet was back prevented it.
+
+DJI Fly's log shows each sync sorting missions into an `uploadList`, `updateList`, `forbiddenList`, `deleteList` and `downloadList`.
+
+Groundline makes a new ID each time it adds a mission. The one exception is a mission it was cut off adding, which keeps its ID because
+DJI Fly may already have the row. We have only tested the new IDs on a simulated RC 2.
 
 ### Replacing only the file
 
@@ -267,7 +281,7 @@ and as `2CA3:1021` after 28, then dropped out once more when `adbd` restarted, a
 - The full 30-minute timer in our old script.
 - Not sending while a drone is connected. That has only been tested on a simulated RC 2.
 - Flying an added mission.
-- Deleting a mission in DJI Fly with no internet.
+- Adding a mission under a new ID after deleting it with no internet.
 - Any other controller, system build or DJI Fly version.
 - Once, Waypoint disappeared from DJI Fly after it restarted with the drone on. It came back 3 seconds after the drone reconnected. We
   don't know why.

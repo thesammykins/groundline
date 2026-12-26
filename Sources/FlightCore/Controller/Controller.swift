@@ -89,7 +89,7 @@ public final class Controller {
         // Addressed to the same drone as the newest mission DJI Fly made here.
         guard let drone = try slots().first?.drone else { throw ControllerError.noMissions }
         let mission = try MissionFile(flight, for: drone)
-        // Left behind when a cable was pulled, and nothing DJI Fly knows about.
+        // Left behind when a cable was pulled.
         for folder in try missions() where isUnlisted(folder.name) { try remove(folder.name) }
 
         try FileManager.default.createDirectory(at: backups, withIntermediateDirectories: true)
@@ -106,7 +106,7 @@ public final class Controller {
 
     public func markListed(_ id: Slot.ID) { try? FileManager.default.removeItem(at: unlistedNote(id)) }
 
-    /// Takes away a mission that `add` copied and DJI Fly never got to know.
+    /// Takes away what `add` copied. Its note stays: with the cable out, nobody knows whether DJI Fly got to know the mission.
     public func remove(_ id: Slot.ID) throws {
         guard isUnlisted(id) else { return }
         let folders = try session.children(of: waypointFolder, in: storage)
@@ -114,7 +114,6 @@ public final class Controller {
             for folder in try session.children(of: previews.handle, in: storage) where folder.name == id { try session.delete(folder) }
         }
         for folder in folders where folder.name == id { try session.delete(folder) }
-        markListed(id)
     }
 
     private func missions() throws -> [MTPSession.Object] {
@@ -123,7 +122,7 @@ public final class Controller {
 
     /// Notes a mission that is being added, until DJI Fly has it.
     private func unlistedNote(_ id: Slot.ID) -> URL { backups.appending(path: "\(id).unlisted") }
-    private func isUnlisted(_ id: Slot.ID) -> Bool { FileManager.default.fileExists(atPath: unlistedNote(id).path(percentEncoded: false)) }
+    public func isUnlisted(_ id: Slot.ID) -> Bool { FileManager.default.fileExists(atPath: unlistedNote(id).path(percentEncoded: false)) }
 
     private struct Saved {
         let file: MTPSession.Object?

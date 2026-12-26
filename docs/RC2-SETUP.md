@@ -23,8 +23,8 @@ DJI Fly keeps the old name, picture and distance of each mission. Groundline sho
 
 **This is a hack, and DJI doesn't support it.** It adds missions to DJI Fly's list by changing its private database.
 
-- **It is for the DJI RC 2 only.** Adding and updating missions from the app has worked on one RC 2, on system build V00.01.16.94 with DJI
-  Fly 1.21.22.
+- **It is for the DJI RC 2 only.** Adding, updating and renaming missions from the app has worked on one RC 2, on system build V00.01.16.94
+  with DJI Fly 1.21.22.
 - **While access is on, any computer you plug the RC 2 into can change anything on it, without asking.** Read the
   [warnings](RC2-ROOT.md#before-you-start) first.
 - **It could affect your warranty**, and any update from DJI could stop it working.

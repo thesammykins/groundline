@@ -332,7 +332,7 @@ final class SendModel {
         for flight in queue {
             do {
                 // DJI Fly lists the newest first, so B1 is a second newer than B2.
-                let to = await destination(of: flight, date: start - Double(flight))
+                let to = try await destination(of: flight, date: start - Double(flight))
                 for try await step in link.send(mission.flights[flight], to: to) { phase = .sending(flight, step) }
                 sent.insert(flight)
                 if picks[flight] != .new { needsRestart = true }
@@ -351,15 +351,16 @@ final class SendModel {
         phase = .choosing
     }
 
-    private func destination(of flight: Int, date: Date) async -> ControllerLink.Destination {
+    private func destination(of flight: Int, date: Date) async throws -> ControllerLink.Destination {
         let id: Controller.Slot.ID
         switch picks[flight] {
         case .saved(let saved):
             guard changesList else { return .file(saved) }
             id = saved
         case .new, nil:
-            // One this plan was cut off adding keeps its ID, in case DJI Fly got to know it.
-            id = made[flight].flatMap { id in slots?.contains { $0.id == id } == true ? nil : id } ?? UUID().uuidString
+            // One cut off while it was being added keeps its ID, in case DJI Fly got to know it. One the pilot deleted gets a new one:
+            // DJI Fly deletes the old ID again once it has internet, even if a mission has come back under it.
+            if let old = made[flight], try await link.isUnlisted(old) { id = old } else { id = UUID().uuidString }
         }
         // From here on it is the plan's own.
         made.put(flight, in: id, named: cleanName, mission.label(of: flight))

@@ -59,6 +59,9 @@ actor ControllerLink {
 
     func copyLink() throws { try withController { try $0.copyLink(Self.app) } }
 
+    /// Whether adding this mission began and never finished.
+    func isUnlisted(_ id: Controller.Slot.ID) throws -> Bool { try withController { $0.isUnlisted(id) } }
+
     /// Puts a flight on the controller, giving each step as it starts. Ends once the flight has been
     /// read back and matches.
     nonisolated func send(_ flight: Flight, to destination: Destination) -> AsyncThrowingStream<Controller.Step, any Error> {
