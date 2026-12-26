@@ -122,8 +122,10 @@ sync starts.
 
 DJI Fly's log shows each sync sorting missions into an `uploadList`, `updateList`, `forbiddenList`, `deleteList` and `downloadList`.
 
-Groundline makes a new ID each time it adds a mission. The one exception is a mission it was cut off adding, which keeps its ID because
-DJI Fly may already have the row. We have only tested the new IDs on a simulated RC 2.
+Groundline makes a new ID each time it adds a mission. We deleted missions without internet and added them again this way twice. About 5
+seconds after the internet was back, DJI Fly deleted only the old IDs, and the new missions stayed and uploaded.
+
+The one exception is a mission Groundline was cut off adding, which keeps its ID because DJI Fly may already have the row.
 
 ### Replacing only the file
 
@@ -281,7 +283,7 @@ and as `2CA3:1021` after 28, then dropped out once more when `adbd` restarted, a
 - The full 30-minute timer in our old script.
 - Not sending while a drone is connected. That has only been tested on a simulated RC 2.
 - Flying an added mission.
-- Adding a mission under a new ID after deleting it with no internet.
+- Pulling the cable while a mission is being added. That has only been tested on a simulated RC 2.
 - Any other controller, system build or DJI Fly version.
 - Once, Waypoint disappeared from DJI Fly after it restarted with the drone on. It came back 3 seconds after the drone reconnected. We
   don't know why.
