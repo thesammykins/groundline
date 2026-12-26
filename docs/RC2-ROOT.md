@@ -8,8 +8,9 @@ that controller unless it is marked **(inferred)**, which means it fits what we 
 
 ## Before you do this
 
-- **Any computer you plug the RC 2 into gets root, without asking you.** That lasts for as long as the RC 2 is on, and the app turns it on
-  again at every start. Only plug it into computers you trust.
+- **Any computer you plug the RC 2 into gets root, without asking you.** That lasts until you
+  [turn it off](#turn-it-off-for-a-while) or the RC 2 shuts down, and the app turns it on again at every start. Only plug it into computers
+  you trust.
 - **Leave Wireless debugging off.** The check that holds back USB also seems to hold back debugging over Wi-Fi (inferred), and we haven't
   tried what happens with it on.
 - It could affect your warranty, and any update from DJI could stop it working.
@@ -62,12 +63,21 @@ take those out before you share it. [RC2-INTERNALS.md](RC2-INTERNALS.md) explain
 Groundline uses the same access to add missions: see [RC2-SETUP.md](RC2-SETUP.md). It doesn't need `adb`, and can't get in while an `adb`
 server is using the RC 2. `adb kill-server` stops that.
 
+### Turn it off for a while
+
+Turn off **USB debugging** in Developer options, for example before you plug into someone else's computer. Computers can still copy files,
+but they can't get root. Turn it back on and root returns in about 2 seconds, with no prompt. We did this by changing the
+setting from a computer and from an app, not by tapping the switch.
+
+We haven't restarted the RC 2 on purpose while it was off, so check the setting after a restart.
+
 ### What not to do
 
 - **Don't unlock the bootloader.** It can't be undone and can stop DJI Fly working, according to people who have tried.
 - **Don't remount or write to a system partition.** Verified boot is still on, so a changed partition could stop the RC 2 starting
   (inferred).
 - **Don't load an agent into DJI Fly from `/data/local/tmp`.** DJI Fly crashed the one time we did. A folder in `/data/app` works.
+- **Don't write to `/sys/class/udc/…/soft_connect`** to imitate unplugging. The RC 2 restarted the one time we did. Its missions were fine.
 
 ## How it works
 
@@ -96,6 +106,26 @@ USB as `uid=0(root)`, in the context `u:r:su:s0`. The app is an ordinary one wit
 
 The property is held in memory, so it is gone after a restart. The app asks Android to run it when the RC 2 has started, and sets it again.
 
+### USB debugging doesn't have to be on
+
+With root already set up, an ordinary app with no permissions turned debugging on and off by itself. It sets `sys.usb.config`, which
+decides what the RC 2 offers over USB:
+
+| To | Set `sys.usb.config` to |
+| --- | --- |
+| Turn it on | `none`, then `mtp,bulk,adb` |
+| Turn it off | `none`, then `mtp` |
+
+- `none` is the step that stops `adbd`. Without it, `mtp` on its own left root on, even though `sys.usb.state` said `mtp`.
+- We left 2.5 seconds between the two. Waiting for `sys.usb.state` to say `none` should be enough (inferred).
+- Don't run these from `adb shell`. `none` ends the shell, so the second one never runs and the RC 2 would stay off USB
+  (inferred).
+- Android's setting doesn't follow. Developer options goes on showing USB debugging as it was.
+- It stayed as we left it when the computer reset the USB port. We haven't tried a real unplug, or sleep.
+
+Groundline Link doesn't do this yet, so it still needs USB debugging on. A new RC 2 may not need Developer options at all, but ours had
+them on already.
+
 ### What stays as it was
 
 We checked these with root on:
@@ -113,6 +143,8 @@ have seen the restart clear it, but haven't uninstalled the app).
 ## Not tested
 
 - Uninstalling the app.
+- Unplugging, sleep or a planned restart while access is off.
+- An RC 2 fresh from the factory.
 - A system update from DJI, with the app installed or before it.
 - Any other controller or firmware.
 - Letting in only computers you have approved. `adbd` may ask for a key if the property is set without restarting it.
