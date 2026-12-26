@@ -68,18 +68,20 @@ struct SendView: View {
 
     private func flight(_ index: Int) -> some View {
         let flight = model.mission.flights[index], minutes = "\(Int(flight.check.minutes.rounded(.up))) min"
-        return HStack(spacing: 10) {
-            thumbnail(index, width: 62)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(model.mission.label(of: index) ?? "One flight")
-                Text(flight.photos.map { "\($0) photos, \(minutes)" } ?? "Video, \(minutes)").font(.callout).foregroundStyle(.secondary)
+        return VStack(alignment: .leading, spacing: 14) {
+            if startsBattery(index) { Text("Swap Battery").font(.callout).foregroundStyle(.secondary).padding(.leading, 72) }
+            HStack(spacing: 10) {
+                thumbnail(index, width: 62)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(model.mission.label(of: index) ?? "One flight")
+                    Text(flight.photos.map { "\($0) photos, \(minutes)" } ?? "Video, \(minutes)").font(.callout).foregroundStyle(.secondary)
+                }
+                .lineLimit(1)
+                .monospacedDigit()
+                Spacer(minLength: 4)
+                status(index).font(.callout)
             }
-            .lineLimit(1)
-            .monospacedDigit()
-            Spacer(minLength: 4)
-            status(index).font(.callout)
         }
-        .padding(.top, startsBattery(index) ? 14 : 0)
     }
 
     /// Whether the pilot swaps batteries before this flight. That only needs showing where some share one.

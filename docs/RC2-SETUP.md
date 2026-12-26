@@ -53,8 +53,8 @@ Press **Send to Controller**. There is nothing to do on the RC 2, and nothing el
 
 If the cable comes out part-way, plug it back in and it carries on.
 
-The names tell you when to swap batteries. B1a and B1b share your first battery, so fly both before you swap. B2 has the second to itself. A
-plan with one flight has just your name for it.
+The names tell you when to swap batteries. B1a and B1b share your first battery, so fly both before you swap. B2 has the second to itself,
+and the send sheet says **Swap Battery** above it. A plan with one flight has just your name for it.
 
 If you send the same plan again, Groundline updates its missions, then restarts DJI Fly so it can't open the old flight. To put flights
 somewhere else, press **Choose Missions** instead. To give them another name, change it at the top of the sheet after they have sent and
