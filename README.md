@@ -120,7 +120,10 @@ the place is rounded to within 15 cm. The table has all of it.
   from the pictures.
 - A clip can cover several flights if the plan went from Timed to Photos after it was flown. It has to go from the end of one straight to
   the start of the next, because the way home can pass over another flight's lines.
-- Matching has been checked on two clips from a Mini 5 Pro. No photo from a real drone has been through it yet.
+- Matching has been checked on two clips from a Mini 5 Pro. Reading photos has been checked on published ones from five DJI cameras,
+  but no real flight's photos have been matched yet.
+- **Edit photos if you like, but keep their location.** Lightroom renames DJI's tags, which is fine. A photo saved without its location
+  can't be matched.
 
 ## Agents
 

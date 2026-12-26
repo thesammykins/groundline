@@ -34,9 +34,10 @@ public struct Photo: Sendable {
     }
 
     /// EXIF only has the height above sea level, and a drone can be tens of metres out there. The one the mission flies by is in
-    /// DJI's own XMP near the start of the file, as `drone-dji:RelativeAltitude="+20.10"` or between tags.
+    /// DJI's own XMP near the start of the file, as `drone-dji:RelativeAltitude="+20.10"` or between tags. Lightroom saves it as
+    /// `drone-dji_1_:RelativeAltitude`.
     private static func number(_ name: String, in start: Data) -> Double? {
-        guard let name = start.range(of: Data("drone-dji:\(name)".utf8)) else { return nil }
+        guard let name = start.range(of: Data(":\(name)".utf8)) else { return nil }
         let value = start[name.upperBound...].prefix(24).drop { !"+-0123456789".utf8.contains($0) }.prefix { "+-.0123456789".utf8.contains($0) }
         return Double(String(decoding: value, as: UTF8.self))
     }
