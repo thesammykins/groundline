@@ -119,8 +119,8 @@ struct CloseUpView: View {
             Spacer()
             Toggle("Close-ups", isOn: Binding(get: { model.editor.closeUps != nil }, set: { model.editor.setCloseUps($0) })).toggleStyle(.switch).controlSize(.mini).labelsHidden()
         }
-        if let closeUps = model.editor.closeUps, let site = model.site {
-            slider("How Close", metres(closeUps.distance), closeUps.distance, in: CloseUps.distances(beside: site)) { distance in model.change { $0.distance = distance } }
+        if let closeUps = model.editor.closeUps, let distances = model.distances {
+            slider("How Close", metres(closeUps.distance), closeUps.distance, in: distances) { distance in model.change { $0.distance = distance } }
             slider("Fly Higher", closeUps.higher == 0 ? "0 m" : "+\(metres(closeUps.higher))", closeUps.higher, in: CloseUps.highers) { higher in model.change { $0.higher = higher } }
             HeightHere(model: model)
         }
@@ -141,8 +141,8 @@ struct CloseUpView: View {
             if model.editor.mission?.closedZone == nil, let fix = model.editor.fixes?.first {
                 wide(Button { model.editor.apply(fix) } label: { filling(fix.title) }.buttonStyle(.borderedProminent))
             }
-        } else if let climbs = model.route?.climbs, climbs > 0 {
-            Text("Climbs in \(count(climbs, "place")) to stay \(metres(model.site?.clearance ?? 0)) clear.").fixedSize(horizontal: false, vertical: true)
+        } else if let climbs = model.route?.climbs, climbs > 0, let clearance = model.clearance {
+            Text("Climbs in \(count(climbs, "place")) to stay \(tenths(clearance.metres)) clear\(clearance.fromPlants > clearance.metres ? ", and \(tenths(clearance.fromPlants)) from trees" : "").").fixedSize(horizontal: false, vertical: true)
         }
         if let problem = model.problem { Text(problem).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
         survey

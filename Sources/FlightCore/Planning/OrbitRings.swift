@@ -37,7 +37,6 @@ private extension Site {
     /// The same ring, higher wherever it would come too close to something that stands there.
     func lifted(_ ring: [Station], around middle: Point) -> [Station] {
         guard let obstacles, ring.count > 1 else { return ring }
-        func up(_ station: Station) -> Double { (rise(station.point) ?? 0) + station.aboveGround }
         /// DJI Fly rounds a ring's corners off, so both the straight way and the round one have to be clear.
         func need(_ a: Point, _ b: Point) -> Double {
             let steps = max(1, Int(a.distance(to: b).rounded(.up))), out = middle.distance(to: a)
@@ -48,7 +47,11 @@ private extension Site {
         }
         // It can come down to where a ring starts and leave from where one ends.
         func outward(_ p: Point) -> Double { need(p, p + (p - middle) * (Self.beside / max(middle.distance(to: p), 0.01))) }
-        let legs = [outward(ring[0].point)] + zip(ring, ring.dropFirst()).map { need($0.point, $1.point) } + [outward(ring[ring.count - 1].point)]
+        let way = ring.map(\.point), ends = [way[0], way[way.count - 1]].map { $0 + ($0 - middle) * (Self.beside / max(middle.distance(to: $0), 0.01)) }
+        let route = [ends[0]] + way + [ends[1]]
+        let legs = [outward(way[0])] + way.indices.dropLast().map { i in
+            max(need(way[i], way[i + 1]), FlownCurve.points(route, from: i + 1, every: 1).compactMap(obstacles.lowest(at:)).max() ?? -.infinity)
+        } + [outward(way[way.count - 1])]
         let before = ring.map(up)
         var heights = ring.indices.map { max(before[$0], legs[$0], legs[$0 + 1]) }
         guard heights != before else { return ring }
@@ -56,12 +59,7 @@ private extension Site {
         for i in steps.indices { heights[i + 1] = max(heights[i + 1], heights[i] - steps[i] * CloseUps.slope) }
         for i in steps.indices.reversed() { heights[i] = max(heights[i], heights[i + 1] - steps[i] * CloseUps.slope) }
         return ring.indices.map { i in
-            var station = ring[i]
-            guard heights[i] > before[i], case .place(_, let aim) = station.facing else { return station }
-            station.aboveGround += heights[i] - before[i]
-            station.tilt = -atan2(heights[i] - aim, middle.distance(to: station.point)) * 180 / .pi
-            station.isLevel = true
-            return station
+            heights[i] > before[i] ? raised(ring[i], by: heights[i] - before[i]) : ring[i]
         }
     }
 }

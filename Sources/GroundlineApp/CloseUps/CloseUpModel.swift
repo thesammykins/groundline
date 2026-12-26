@@ -49,6 +49,9 @@ final class CloseUpModel {
 
     var orbit: Orbit? { editor.plan?.route.subject as? Orbit }
     var site: SiteModel? { editor.ground?.site }
+    /// How far the drone keeps from what stands there, and how close to the walls that lets it fly.
+    var clearance: Clearance? { site.flatMap { site in editor.camera?.aircraft.clearance(from: site) } }
+    var distances: ClosedRange<Double>? { site.flatMap { site in editor.camera.map { CloseUps.distances($0.aircraft, beside: site) } } }
     /// Nil while there are none, or they can't be flown.
     var route: CloseUpRoute? { editor.closeUps == nil ? nil : editor.mission?.closeUps }
 
@@ -219,8 +222,7 @@ final class CloseUpModel {
                 try Task.checkCancellation()
                 editor.setSite(site)
                 if editor.closeUps == nil { editor.setCloseUps(true) }
-                let nearest = CloseUps.distances(beside: site).lowerBound
-                if let distance = editor.closeUps?.distance, distance < nearest { editor.changeCloseUps { $0.distance = nearest } }
+                if let nearest = distances?.lowerBound, let distance = editor.closeUps?.distance, distance < nearest { editor.changeCloseUps { $0.distance = nearest } }
                 await editor.settle()
                 showBest()
             } catch { if !Task.isCancelled { problem = error.localizedDescription } }

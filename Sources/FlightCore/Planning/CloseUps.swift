@@ -24,8 +24,10 @@ public struct CloseUps: Sendable, Codable, Equatable {
     public var leftOut: [Coordinate]
 
     public static let distances = 5.0...12
-    /// The same beside this. It can't be as close as what it has to keep from.
-    public static func distances(beside site: SiteModel) -> ClosedRange<Double> { site.clearance + 1...distances.upperBound }
+    /// The same for a drone beside this. A roof can stick out 0.6 m past the walls, and it has to keep clear of that too.
+    public static func distances(_ aircraft: Aircraft, beside site: SiteModel) -> ClosedRange<Double> {
+        (aircraft.clearance(from: site).metres + 0.6 - 0.001).rounded(.up)...distances.upperBound
+    }
     public static let highers = 0.0...20
 
     public init(distance: Double = 8, higher: Double = 0, heights: [Height] = [], leftOut: [Coordinate] = []) {
@@ -74,7 +76,7 @@ public struct CloseUpPass: Sendable {
 
 extension Orbit {
     /// The close-ups this asks for. Says why when there can't be any.
-    func closeUpRoute(_ wanted: CloseUps, from takeOff: Coordinate, over elevation: ElevationGrid, camera: Camera) throws(PlanError) -> CloseUpRoute {
+    func closeUpRoute(_ wanted: CloseUps, from takeOff: Coordinate, over elevation: ElevationGrid, aircraft: Aircraft, camera: Camera) throws(PlanError) -> CloseUpRoute {
         guard let model = elevation.site else { throw .terrain("Close-ups need footage of the rings or LiDAR, to know what stands around the building") }
         let frame = LocalFrame(origin: model.origin)
         guard elevation.isSurveyed else {
@@ -84,7 +86,7 @@ extension Orbit {
         guard let building = Building(at: frame.point(centre), size: size, in: model) else {
             throw .terrain(model.isFootage || model.isBuilding.contains(true) ? "The \(model.name) shows no building inside this circle. Move the circle onto it." : "This LiDAR doesn’t say what is a building. Get a newer survey.")
         }
-        return try wanted.route(around: building, in: model, from: frame.point(takeOff), camera: camera, capture: capture)
+        return try wanted.route(around: building, in: model, from: frame.point(takeOff), keeping: aircraft.clearance(from: model), camera: camera, capture: capture)
     }
 }
 
@@ -96,7 +98,18 @@ extension CloseUpRoute {
             pass.spots.map { spot in
                 Station(point: site.frame.point(frame.coordinate(spot.point)), aboveGround: spot.height - spot.ground, up: spot.height - home, tilt: spot.tilt,
                         facing: .bearing(spot.bearing), action: capture == .photos && spot.takesPhoto ? .photo : nil, stops: false, speed: speed,
-                        pass: first + index, isLevel: true, isClose: true)
+                        pass: first + index, isLevel: true, isClose: true, reach: spot.reach)
+            }
+        }
+    }
+
+    /// Takes on the heights it ended up with in these flights.
+    mutating func settle(as flights: [Flight]) {
+        var flown = flights.flatMap(\.waypoints).filter(\.isClose)[...]
+        for pass in passes.indices {
+            for i in passes[pass].spots.indices {
+                guard let waypoint = flown.popFirst() else { return }
+                (passes[pass].spots[i].height, passes[pass].spots[i].tilt) = (waypoint.height + home, waypoint.tilt)
             }
         }
     }
@@ -105,7 +118,7 @@ extension CloseUpRoute {
 /// All the close-ups of a building, one pass after another.
 public struct CloseUpRoute: Sendable {
     public let building: Building
-    public let passes: [CloseUpPass]
+    public private(set) var passes: [CloseUpPass]
     /// The middle of the site, which places are measured from.
     public let frame: LocalFrame
     /// The ground at take-off, above the survey's own zero.
@@ -161,7 +174,7 @@ extension CloseUps {
     private static let overlap = 0.8
 
     /// The walls from the lowest row up, then the roof's edges. `takeOff` is in the site's own metres.
-    func route(around building: Building, in site: SiteModel, from takeOff: Point, camera: Camera, capture: Capture) throws(PlanError) -> CloseUpRoute {
+    func route(around building: Building, in site: SiteModel, from takeOff: Point, keeping clearance: Clearance, camera: Camera, capture: Capture) throws(PlanError) -> CloseUpRoute {
         guard isValid else { throw .invalid("These close-ups have a distance or height that Groundline cannot fly") }
         guard let home = site.ground(at: takeOff) else { throw .terrain("The \(site.name) doesn’t reach take-off. Take off closer to the building.") }
         let frame = LocalFrame(origin: site.origin), walls = building.walls
@@ -172,19 +185,19 @@ extension CloseUps {
         var passes: [CloseUpPass] = []
         for row in 0..<rows {
             func aim(_ wall: Building.Wall) -> Double { wall.foot + (wall.eave - wall.foot) * (Double(row) + 0.5) / Double(rows) }
-            passes += try pass(.walls(row: row), around: building, in: site, out: distance, leaving: out, from: takeOff, camera: camera, capture: capture,
+            passes += try pass(.walls(row: row), around: building, in: site, out: distance, leaving: out, from: takeOff, keeping: clearance, camera: camera, capture: capture,
                                base: { max($0.foot + Self.overGround, aim($0)) }, aim: { (aim($0), 0) })
         }
         // As far from the edge of the roof as the walls are from the drone, and looking down at 45 degrees.
         let part = distance * 0.5.squareRoot()
-        passes += try pass(.roof, around: building, in: site, out: part, leaving: out, from: takeOff, camera: camera, capture: capture,
+        passes += try pass(.roof, around: building, in: site, out: part, leaving: out, from: takeOff, keeping: clearance, camera: camera, capture: capture,
                            base: { $0.eave + part }, aim: { ($0.eave + 0.8, 1.6) })
         // With a stretch left out, each pass goes back the way the last one came, so the drone never crosses the building.
         for index in passes.indices.dropFirst() {
             if let last = passes[index - 1].spots.last, let start = passes[index].spots.first, let end = passes[index].spots.last,
                last.point.distance(to: end.point) < last.point.distance(to: start.point) - distance { passes[index].spots.reverse() }
         }
-        try settle(&passes, beside: building, in: site, frame)
+        try settle(&passes, beside: building, in: site, keeping: clearance, frame)
         return CloseUpRoute(building: building, passes: passes, frame: frame, home: home, leftOut: out, isFromFootage: site.isFootage,
                             across: camera.across, along: camera.along, pixel: camera.pixel(from: distance))
     }
@@ -192,7 +205,7 @@ extension CloseUps {
     /// One pass at the height it would fly with nothing in the way. Empty when every wall it goes past is left out.
     /// `aim` is the height of what the middle of a photo shows, and how far inside the wall that is.
     private func pass(_ kind: CloseUpPass.Kind, around building: Building, in site: SiteModel, out: Double, leaving leftOut: Set<Int>, from takeOff: Point,
-                      camera: Camera, capture: Capture, base: (Building.Wall) -> Double, aim: (Building.Wall) -> (height: Double, inside: Double)) throws(PlanError) -> [CloseUpPass] {
+                      keeping clearance: Clearance, camera: Camera, capture: Capture, base: (Building.Wall) -> Double, aim: (Building.Wall) -> (height: Double, inside: Double)) throws(PlanError) -> [CloseUpPass] {
         guard let line = building.line(out, in: site) else { throw .terrain("The \(site.name) doesn’t reach far enough around this building") }
         let length = Building.length(line), gap = max(spacing(camera), camera.pace * Site.slowest)
         let count = min(max(Int((length / gap).rounded()), 12), line.count)
@@ -207,7 +220,7 @@ extension CloseUps {
         var start = 0, cost = Double.infinity, skipped = 0
         for i in 0..<count {
             let way = points[i] - building.walls[faced[i]].nearest(to: points[i]), away = points[i] + way * (Site.beside / max(way.length, 0.01))
-            let down = Self.need(from: points[i], to: away, beside: building, in: site) - base(building.walls[faced[i]])
+            let down = Self.need(from: points[i], to: away, beside: building, in: site, keeping: clearance) - base(building.walls[faced[i]])
             let total = points[i].distance(to: takeOff) + max(down, 0) * 10
             if total < cost { (start, cost) = (i, total) }
         }
@@ -233,17 +246,22 @@ extension CloseUps {
     }
 
     /// Lifts the passes clear of everything, with the heights set by hand worked in.
-    private func settle(_ passes: inout [CloseUpPass], beside building: Building, in site: SiteModel, _ frame: LocalFrame) throws(PlanError) {
-        // The drone goes straight from one spot to the next, so both have to clear everything between them.
+    private func settle(_ passes: inout [CloseUpPass], beside building: Building, in site: SiteModel, keeping clearance: Clearance, _ frame: LocalFrame) throws(PlanError) {
+        func need(_ a: Point, _ b: Point) -> Double { Self.need(from: a, to: b, beside: building, in: site, keeping: clearance) }
+        // Both ends of the way from one spot to the next have to clear everything on it.
         for index in passes.indices {
             let spots = passes[index].spots
             // It can come down to where a pass starts and leave from where one ends.
-            var needs = [spots[0], spots[spots.count - 1]].map {
-                Self.need(from: $0.point, to: $0.point + Point(0, -Site.beside).rotated(clockwise: $0.bearing), beside: building, in: site)
-            }
-            if index > 0, let last = passes[index - 1].spots.last { needs[0] = max(needs[0], Self.need(from: last.point, to: spots[0].point, beside: building, in: site)) }
-            if index + 1 < passes.count { needs[1] = max(needs[1], Self.need(from: spots[spots.count - 1].point, to: passes[index + 1].spots[0].point, beside: building, in: site)) }
-            let legs = [needs[0]] + zip(spots, spots.dropFirst()).map { Self.need(from: $0.point, to: $1.point, beside: building, in: site) } + [needs[1]]
+            let ends = [spots[0], spots[spots.count - 1]], besides = ends.map { $0.point + Point(0, -Site.beside).rotated(clockwise: $0.bearing) }
+            var needs = zip(ends, besides).map { need($0.point, $1) }
+            let last = index > 0 ? passes[index - 1].spots.last?.point : nil, next = index + 1 < passes.count ? passes[index + 1].spots[0].point : nil
+            if let last { needs[0] = max(needs[0], need(last, spots[0].point)) }
+            if let next { needs[1] = max(needs[1], need(spots[spots.count - 1].point, next)) }
+            let route = [last ?? besides[0]] + spots.map(\.point) + [next ?? besides[1]]
+            let legs = [needs[0]] + spots.indices.dropLast().map { i in
+                max(need(spots[i].point, spots[i + 1].point),
+                    FlownCurve.points(route, from: i + 1, every: 0.25).map { site.lowest(at: $0, beside: building, keeping: clearance) }.max()!)
+            } + [needs[1]]
             for i in spots.indices { passes[index].spots[i].lowest = max(legs[i], legs[i + 1]) }
         }
         guard passes.allSatisfy({ $0.spots.allSatisfy(\.lowest.isFinite) }) else {
@@ -278,27 +296,32 @@ extension CloseUps {
     func spacing(_ camera: Camera) -> Double { 2 * camera.across * distance * (1 - Self.overlap) }
 
     /// The height that clears everything on the straight way between two places.
-    static func need(from a: Point, to b: Point, beside building: Building?, in site: SiteModel) -> Double {
+    private static func need(from a: Point, to b: Point, beside building: Building, in site: SiteModel, keeping clearance: Clearance) -> Double {
         let steps = max(1, Int((a.distance(to: b) / 0.25).rounded(.up)))
-        return (0...steps).map { site.lowest(at: a + (b - a) * (Double($0) / Double(steps)), beside: building) }.max()!
+        return (0...steps).map { site.lowest(at: a + (b - a) * (Double($0) / Double(steps)), beside: building, keeping: clearance) }.max()!
     }
 }
 
 extension SiteModel {
     /// The lowest a drone may be here, or infinity when nobody knows what stands there.
-    func lowest(at p: Point, beside building: Building?) -> Double {
+    func lowest(at p: Point, beside building: Building?, keeping clearance: Clearance) -> Double {
         var low = (ground(at: p) ?? .infinity) + CloseUps.overGround
-        near(p, clearance) { cell, away in
+        near(p, clearance.furthest) { cell, away in
             guard let top = height(of: cell) else { return low = .infinity }
-            if building?.cells.contains(cell) == true {
+            let isBeside = building?.cells.contains(cell) == true, limit = isBeside ? clearance.metres : limit(cell, clearance)
+            guard away <= limit else { return }
+            if isBeside {
                 // The roof is what the photos are of, so this goes by how far away it is, not only how far below.
-                low = max(low, top + (clearance * clearance - away * away).squareRoot())
+                low = max(low, top + (limit * limit - away * away).squareRoot())
             } else {
-                low = max(low, isTall(cell) ? top + clearance : Double(ground[cell]) + CloseUps.overGround)
+                low = max(low, isTall(cell) ? top + limit : Double(ground[cell]) + CloseUps.overGround)
             }
         }
         return low
     }
+
+    /// How far to keep from what is in a cell. Buildings don't grow.
+    func limit(_ cell: Int, _ clearance: Clearance) -> Double { isBuilding[cell] ? clearance.metres : clearance.fromPlants }
 
     /// The highest thing in a cell. One the survey missed is as high as anything within 3 m of it, and nil when it missed all of that too.
     func height(of cell: Int) -> Double? {

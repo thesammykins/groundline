@@ -115,11 +115,25 @@ Heights can be changed three ways: Fly Higher lifts all of it, the line under th
 clicking a wall leaves it out. Nothing goes lower than what stands there allows.
 
 **Nobody has flown this close with Groundline yet.** Every planned flight has been held against the raw LiDAR points around one real
-house and one made-up one, and no close-up came within 4 m of anything, whichever source it was planned from. Fly the first one with a
-thumb on the sticks.
+house and one made-up one, along the curves the drone flies as well as straight lines. None planned from LiDAR came more than 5 cm closer
+than the distances below, and none planned from footage came within 4.4 m of anything. Fly the first one with a thumb on the sticks.
 
-- **Close-ups keep 4 m from everything in a survey, and 6 m from everything in footage** (`SiteModel.clearance`), and about 5 m above bare
-  ground. They climb over a tree or shed in the way. How Close stops 1 m further out than that.
+- **How far a close-up keeps from things depends on the drone** (`Aircraft.clearance`), and it stays about 5 m above bare ground. It climbs
+  over a tree or shed in the way. How Close starts at least 0.6 m further out than that, because roofs stick out past walls.
+
+  | | From buildings in LiDAR | From anything else, for each year since the survey | From everything in footage |
+  | --- | --- | --- | --- |
+  | Mini 4 Pro, Mini 5 Pro | 4.2 m | 0.3 m more | 6 m |
+  | Air 3, Air 3S, Mavic 3 Pro | 4.3 m | 0.3 m more | 6 m |
+  | Mavic 4 Pro | 4.4 m | 0.3 m more | 6 m |
+
+- **That covers 99 flights in 100 with something that close all the way round**, and about 799 in 800 beside one wall. It adds up how far out
+  the satellites put the drone (3.9 m), how far it strays from its curve (0.6 m) and how far out the survey is (0.25 m), as squares, then the
+  drone's own size out to its propeller tips.
+- **Only the size is different for each drone.** DJI publishes the same hover figure for all of them and nothing about where they think they
+  are, so 3.9 m comes from an ordinary satellite receiver's datasheet. The 0.6 m was measured on one Mini 5 Pro flight.
+- **Drones fly curves, not straight lines** (`FlownCurve`). On that flight the straight line between waypoints was up to 2.3 m out, so every
+  route beside a building is checked along both.
 - **Footage doesn't show wires, and can miss branches.** LiDAR can miss both too. Neither shows anything new. The app says so, and when it is
   from.
 - **Footage puts everything as far out as the drone was that day.** For one real house that was 1.4 m. Planned from its footage, close-ups

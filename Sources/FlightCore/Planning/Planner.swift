@@ -8,7 +8,7 @@ public enum Planner {
         guard plan.limits.ceiling <= 120, plan.limits.clearance >= 5, plan.limits.clearance < plan.limits.ceiling else {
             throw .invalid("The ceiling can be at most 120 m, and the clearance at least 5 m")
         }
-        let elevation = elevation.fitted(to: plan), site = Site(plan: plan, elevation: elevation), limits = plan.tripLimits
+        let elevation = elevation.fitted(to: plan), site = Site(plan: plan, elevation: elevation, aircraft: aircraft), limits = plan.tripLimits
         guard site.home != nil else { throw .terrain("There is no ground height at the take-off point") }
 
         var chunks: [[Station]]
@@ -23,9 +23,9 @@ public enum Planner {
         case .orbit(let orbit):
             chunks = try orbit.stations(camera: camera, site: site)
             if var wanted = orbit.closeUps {
-                if let site = elevation.site { wanted.distance = max(wanted.distance, CloseUps.distances(beside: site).lowerBound) }
+                if let site = elevation.site { wanted.distance = max(wanted.distance, CloseUps.distances(aircraft, beside: site).lowerBound) }
                 do throws(PlanError) {
-                    let route = try orbit.closeUpRoute(wanted, from: plan.takeOff, over: elevation, camera: camera)
+                    let route = try orbit.closeUpRoute(wanted, from: plan.takeOff, over: elevation, aircraft: aircraft, camera: camera)
                     closeUps = route
                     chunks += route.stations(wanted, numberedFrom: passes.count, camera: camera, capture: orbit.capture, site: site)
                 } catch { closeUpProblem = error }
@@ -55,7 +55,7 @@ public enum Planner {
             if case .points(let route) = plan.route, !route.followsGround {
                 stations = site.goingAndComing(stations)
             } else {
-                stations = site.followingGround(site.goingAndComing(stations))
+                stations = site.clearOnCurve(site.followingGround(site.goingAndComing(stations)))
             }
             // On a timed survey the photos so far only mark where lines start and end.
             let lineEnds = isTimedSurvey ? stations.indices.filter { stations[$0].action == .photo && stations[$0].stops } : []
@@ -96,6 +96,7 @@ public enum Planner {
                     + (plan.route.subject == nil ? "Fly higher or map a smaller area." : "Use less detail or less overlap."))
             }
         }
+        closeUps?.settle(as: flights)
         let check = ZoneCheck(plan, zones, over: elevation)
         var entered: Set<Zone.ID> = []
         for index in flights.indices {
@@ -206,6 +207,8 @@ struct Station {
     var isLevel = false
     /// Close to a building, at a height worked out from what stands around it.
     var isClose = false
+    /// How far ahead of the drone the middle of the photo is, over the ground. Nil when it faces a place.
+    var reach: Double?
 
     /// Rather than on the way there or back.
     var isOnRoute: Bool { action == .photo || pass != nil }
@@ -226,13 +229,15 @@ struct Site {
     /// How far to one side of a pass's end the drone comes down to it. DJI Fly may refuse two
     /// waypoints in exactly the same place.
     static let beside = 2.0
+    /// The most a curve sags below its two waypoints.
+    private static let sag = 3.0
 
-    init(plan: FlightPlan, elevation: ElevationGrid) {
+    init(plan: FlightPlan, elevation: ElevationGrid, aircraft: Aircraft) {
         frame = LocalFrame(origin: plan.takeOff)
         self.elevation = elevation
         limits = plan.tripLimits
         home = elevation.ground(at: plan.takeOff)
-        obstacles = Obstacles(elevation, takeOff: plan.takeOff)
+        obstacles = Obstacles(elevation, takeOff: plan.takeOff, for: aircraft)
     }
 
     var heights: ClosedRange<Double> { limits.heights(over: elevation.source) }
@@ -331,6 +336,40 @@ struct Site {
         }
     }
 
+    /// Above take-off.
+    func up(_ station: Station) -> Double { station.up ?? (rise(station.point) ?? 0) + station.aboveGround }
+
+    /// The same waypoint higher up, with the camera still on the same thing.
+    func raised(_ station: Station, by metres: Double) -> Station {
+        let reach = if case .place(let place, _) = station.facing { station.point.distance(to: frame.point(place)) } else { station.reach }
+        var station = station
+        if let reach { station.tilt = -atan2(metres - reach * tan(station.tilt * .pi / 180), reach) * 180 / .pi }
+        station.aboveGround += metres
+        if let up = station.up { station.up = up + metres }
+        station.isLevel = true
+        return station
+    }
+
+    /// The same, with rings and close-ups a little higher where the drone's curve sags too close to something. After coming down to a ring it
+    /// goes on sinking for a moment, even with both waypoints high enough.
+    func clearOnCurve(_ stations: [Station]) -> [Station] {
+        guard let obstacles else { return stations }
+        var stations = stations
+        // Lifting one leg bends the next, so this takes a few goes. Anything a sag doesn't explain is for `FlightCheck` to report.
+        for _ in 0..<10 {
+            let route = stations.map { SIMD3($0.point.x, $0.point.y, up($0)) }
+            var lifts = Array(repeating: 0.0, count: route.count)
+            for i in route.indices.dropLast() where stations[i].pass != nil || stations[i + 1].pass != nil {
+                let lift = FlownCurve.points(route, from: i, every: 0.5).compactMap { obstacles.nearest(to: Point($0.x, $0.y), up: $0.z)?.lift }.max() ?? 0
+                guard lift > 0.01, lift < Self.sag else { continue }
+                for j in [i, i + 1] where stations[j].pass != nil { lifts[j] = max(lifts[j], lift) }
+            }
+            guard lifts.contains(where: { $0 > 0 }) else { break }
+            for i in lifts.indices where lifts[i] > 0 { stations[i] = raised(stations[i], by: lifts[i]) }
+        }
+        return stations
+    }
+
     /// Photos between two stops, spaced to hold the overlap on the ground as it is.
     func photos(from a: Station, to b: Station, camera: Camera, overlap: Double) -> [Station] {
         let length = a.point.distance(to: b.point)
@@ -392,7 +431,6 @@ struct Site {
         return stations.enumerated().map { index, station in
             // Slow a steep leg to what the drone can climb.
             var speed = min(station.speed, fastest[index])
-            func up(_ station: Station) -> Double { station.up ?? (rise(station.point) ?? 0) + station.aboveGround }
             let height = up(station)
             if index + 1 < stations.count {
                 let next = stations[index + 1]

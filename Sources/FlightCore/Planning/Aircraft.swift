@@ -8,6 +8,8 @@ public struct Aircraft: Sendable, Identifiable, Hashable {
     public let lenses: [Lens]
     /// Longest published flight time, in minutes, on the standard battery.
     public let flightMinutes: Double
+    /// From its middle to the tip of a propeller, in metres: half of DJI's unfolded size corner to corner, and half a propeller where DJI leaves those out.
+    let radius: Double
     /// 250 g or less with the standard battery, which CASA has easier rules for.
     public var isLight = false
 
@@ -20,28 +22,28 @@ public struct Aircraft: Sendable, Identifiable, Hashable {
     public static let all: [Aircraft] = [
         .init(id: "mini4pro", name: "Mini 4 Pro", lenses: [
             .init(24, view: 82.1, zoom: 1, [.init(12, 4032, 3024, every: 2), .init(48, 8064, 6048, every: 5)]),
-        ], flightMinutes: 34, isLight: true),
+        ], flightMinutes: 34, radius: 0.24, isLight: true),
         .init(id: "mini5pro", name: "Mini 5 Pro", lenses: [
             .init(24, view: 84, zoom: 1, [.init(12, 4096, 3072, every: 2), .init(50, 8192, 6144, every: 5)]),
-        ], flightMinutes: 36, isLight: true),
+        ], flightMinutes: 36, radius: 0.24, isLight: true),
         .init(id: "air3", name: "Air 3", lenses: [
             .init(24, view: 82, zoom: 1, [.init(12, 4032, 3024, every: 2), .init(48, 8064, 6048, every: 5)]),
             .init(70, view: 35, zoom: 3, [.init(12, 4032, 3024, every: 2)]),
-        ], flightMinutes: 46),
+        ], flightMinutes: 46, radius: 0.32),
         .init(id: "air3s", name: "Air 3S", lenses: [
             .init(24, view: 84, zoom: 1, [.init(12, 4096, 3072, every: 2), .init(50, 8192, 6144, every: 5)]),
             .init(70, view: 35, zoom: 3, [.init(12, 4032, 3024, every: 2)]),
-        ], flightMinutes: 45),
+        ], flightMinutes: 45, radius: 0.32),
         .init(id: "mavic3pro", name: "Mavic 3 Pro", lenses: [
             .init(24, view: 84, zoom: 1, [.init(20, 5280, 3956, every: 2)]),
             .init(70, view: 35, zoom: 3, [.init(12, 4032, 3024, every: 2)]),
             .init(166, view: 15, zoom: 7, [.init(12, 4000, 3000, every: 2)]),
-        ], flightMinutes: 43),
+        ], flightMinutes: 43, radius: 0.35),
         .init(id: "mavic4pro", name: "Mavic 4 Pro", lenses: [
             .init(28, view: 72, zoom: 1, [.init(25, 6144, 4096, every: 2), .init(100, 12288, 8192, every: 10)]),
             .init(70, view: 35, zoom: 2.5, [.init(12, 4032, 3024, every: 2)]),
             .init(168, view: 15, zoom: 6, [.init(12, 4096, 3072, every: 2)]),
-        ], flightMinutes: 51),
+        ], flightMinutes: 51, radius: 0.39),
     ]
 }
 

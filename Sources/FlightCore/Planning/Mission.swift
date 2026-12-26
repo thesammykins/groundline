@@ -172,6 +172,7 @@ public enum FlightIssue: Error, Sendable, Equatable {
     /// numbers mean nothing next to points placed by hand.
     public var summary: String {
         func m(_ value: Double) -> String { "\(Int(value.rounded())) m" }
+        func tenths(_ value: Double) -> String { "\(value.formatted(.number.precision(.fractionLength(1)))) m" }
         // Heights round away from the limit they break, so 118.3 m never reads as the 118 m allowed.
         return switch self {
         case .aboveCeiling(let height, let limit, _):
@@ -179,7 +180,7 @@ public enum FlightIssue: Error, Sendable, Equatable {
         case .belowClearance(let height, let limit, _):
             "Drops to \(m(height.rounded(.down))) above the ground. The least here is \(m(limit))."
         case .tooClose(let away, let height, let limit, _):
-            "Comes within \(m(away.rounded(.up))) of something \(m(height)) tall. Keep \(m(limit)) away."
+            "Comes within \(tenths(away)) of something \(m(height)) tall. Keep \(tenths(limit)) away."
         case .belowTakeOff:
             "The drone can’t fly below where it takes off, and this route does. Take off from lower ground."
         case .takeOffCovered(let height):

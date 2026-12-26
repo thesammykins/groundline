@@ -37,13 +37,18 @@ public struct FlightCheck: Sendable {
         }
         let ceiling = limits.ceiling - elevation.source.margin
         var highest: (Double, Int)?, missing: Int?
-        var lowest: (height: Double, limit: Double, at: Int)?, closest: (away: Double, height: Double, at: Int)?
+        var lowest: (height: Double, limit: Double, at: Int)?, closest: (near: Obstacles.Near, at: Int)?
 
         func record(_ aboveGround: Double, _ index: Int, limit: Double) {
             if aboveGround > highestAboveGround { highestAboveGround = aboveGround; highest = (aboveGround, index) }
             lowestAboveGround = min(lowestAboveGround, aboveGround)
             if aboveGround - limit < lowest.map({ $0.height - $0.limit }) ?? .infinity { lowest = (aboveGround, limit, index) }
         }
+
+        func pass(_ point: Point, up: Double, _ index: Int) {
+            if let near = obstacles?.nearest(to: point, up: up), near.short > closest?.near.short ?? 0 { closest = (near, index) }
+        }
+        let route: [SIMD3<Double>] = obstacles == nil ? [] : waypoints.map { let p = frame.point($0.place); return SIMD3(p.x, p.y, $0.height) }
 
         var seconds = first.height / Self.climbRate + last.height / Self.climbRate
         for (index, waypoint) in waypoints.enumerated() {
@@ -65,13 +70,15 @@ public struct FlightCheck: Sendable {
             for step in 0...steps {
                 let t = Double(step) / Double(steps)
                 let point = here + (there - here) * t, up = waypoint.height + (next.height - waypoint.height) * t
-                if let near = obstacles?.nearest(to: point, up: up), near.away < closest?.away ?? .infinity { closest = (near.away, near.height, index) }
+                pass(point, up: up, index)
                 guard let ground = elevation.ground(at: frame.coordinate(point)) else {
                     missing = missing ?? index
                     continue
                 }
                 record(up + home - ground, index, limit: limit)
             }
+            // It has to be clear on the curve the drone flies as well as on the straight line.
+            if !route.isEmpty { for p in FlownCurve.points(route, from: index, every: 0.5) { pass(Point(p.x, p.y), up: p.z, index) } }
             distance += hypot(length, next.height - waypoint.height)
             seconds += Self.seconds(from: waypoint, to: next, over: length)
         }
@@ -107,8 +114,8 @@ public struct FlightCheck: Sendable {
         if let lowest, lowest.height < lowest.limit - 0.05 {
             blocking.append(.belowClearance(lowest.height, limit: lowest.limit, waypoint: lowest.at))
         }
-        if let closest, let least = obstacles?.clearance, closest.away < least - 0.1 {
-            blocking.append(.tooClose(closest.away, to: closest.height, limit: least, waypoint: closest.at))
+        if let (near, at) = closest, near.short > 0.1 {
+            blocking.append(.tooClose(near.away, to: near.height, limit: near.limit, waypoint: at))
         }
         if let (at, low) = waypoints.enumerated().min(by: { $0.element.height < $1.element.height }), low.height < 2 {
             blocking.append(.belowTakeOff(low.height, waypoint: at))
