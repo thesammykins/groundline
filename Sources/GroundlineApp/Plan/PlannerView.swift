@@ -8,6 +8,8 @@ struct PlannerView: View {
     @State private var editor = PlanEditor()
     @State private var camera = MapCamera()
     @State private var sending: Sending?
+    /// What came back from the flight, while the pilot is looking at it.
+    @State private var footage: FootageModel?
     /// Where a new plan's map was sent, until the plan keeps the name.
     @State private var place: String?
     @State private var isSearching = true
@@ -48,17 +50,23 @@ struct PlannerView: View {
                     if isPlanned, !isFromSide { ProfileView(editor: editor).frame(height: 150).padding(.top, 10) }
                     if isPlanned { FlightBar(editor: editor) }
                 }
-                if isPlanned { PlanSettings(editor: editor, send: send).frame(width: Self.settingsWidth) }
+                if isPlanned { PlanSettings(editor: editor, send: send, addFootage: addFootage).frame(width: Self.settingsWidth) }
             }
         }
+        .accessibilityHidden(footage != nil)
+        .overlay { if let footage { FootageView(model: footage, width: Self.settingsWidth) } }
         .frame(minWidth: 900, minHeight: 640)
         .toolbar {
-            if isPlanned || !isSearching {
+            if footage != nil {
+                ToolbarItem(placement: .navigation) {
+                    Button("Back to Plan", systemImage: "chevron.left", action: closeFootage).help("Back to Plan")
+                }
+            } else if isPlanned || !isSearching {
                 ToolbarItem(placement: .navigation) {
                     Button("Find a Place", systemImage: "magnifyingglass", action: findPlace).help("Find a Place")
                 }
             }
-            if isPlanned {
+            if isPlanned, footage == nil {
                 ToolbarItem(placement: .principal) {
                     SubjectPicker(size: .toolbar, selection: editor.mode, pick: editor.setMode)
                 }
@@ -95,6 +103,7 @@ struct PlannerView: View {
             if let takeOff, !camera.shows(takeOff) { showPlan() }
         }
         .onReceive(Self.undoChanges) { _ in canUndo = undoManager?.canUndo ?? false }
+        .onDisappear { footage?.close() }
     }
 
     /// OpenAIP's licence asks for its name and a link wherever its zones are shown. The rest are in About Groundline.
@@ -136,6 +145,24 @@ struct PlannerView: View {
             await editor.settle()
             if editor.isReady { sending = how }
         }
+    }
+
+    private func addFootage() {
+        Task {
+            await editor.settle()
+            guard let plan = editor.plan, let mission = editor.mission, let ground = editor.ground else { return }
+            let places = await FootageModel.choose()
+            guard !places.isEmpty else { return }
+            editor.stop()
+            let model = FootageModel(plan, mission, over: ground)
+            model.add(places)
+            footage = model
+        }
+    }
+
+    private func closeFootage() {
+        footage?.close()
+        footage = nil
     }
 
     private var extent: Extent {

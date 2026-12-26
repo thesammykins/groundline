@@ -15,6 +15,9 @@ The app asks where you are flying, then what you are capturing:
 | Wall | `Facade` | Rows past one side of a building |
 | Points | `PointRoute` | Points placed by hand |
 
+After the flight, Add Footage takes the drone's card, finds which clips or photos are from the plan and what they missed, and exports
+images for a splat or a 3D model.
+
 `FlightCore` does the work. `GroundlineApp` is the Mac app and `groundline` is a command line over the same code.
 
 ```
@@ -22,6 +25,7 @@ App/build.sh                                     # builds App/build/Groundline.a
 swift run groundline plan site.json flights/     # one KMZ per flight
 swift run groundline controller                  # list the missions on a plugged-in DJI RC; changes nothing
 swift run groundline send site.json 1 <mission>  # replace a mission with flight 1
+swift run groundline footage site.json card/ out/ # match a card to a plan and export its images
 ```
 
 [docs/RC2-SETUP.md](docs/RC2-SETUP.md) is how a pilot gets flights onto an RC 2. [docs/RC2-ROOT.md](docs/RC2-ROOT.md) is how to root one
@@ -91,6 +95,32 @@ with Groundline Link, the app in `Link`. Its APK is on the [releases page](https
   `Mission.wayHome`; a single flight's own numbers can be lower.
 
 Backups are in `~/Library/Application Support/Groundline/Backups`.
+
+## Footage
+
+An export is one folder in Movies:
+
+```
+images/          # the photos as they were, or video frames spread evenly along each ring, row or line
+positions.csv    # image, latitude, longitude, altitude, height_above_takeoff, ring, source, source_seconds
+```
+
+COLMAP, RealityScan, Metashape and Postshot all start from a folder of images. Frames carry their place, time and lens in EXIF, where
+the place is rounded to within 15 cm. The table has all of it.
+
+- **Files are matched by where the drone was**, never by name or date. `Course` is the plan as the drone flies it, cut into its rings, rows
+  or lines. `Footage` finds the way along it that stays closest to what the drone recorded, within 3 m and without going back. Rows that
+  share their places are told apart by the camera's tilt.
+- **A clip's positions are in its `djmd` track**, a Protocol Buffers message for every frame. DJI doesn't document it. A number
+  that is zero is left out, so a missing tilt is a level camera and not an unknown one.
+- **`djmd` heights above sea level can be tens of metres out.** Frames use the height above take-off, on the ground height there.
+- **Frames are spread by distance, not time.** The drone waits between rings and slows for corners, so a frame every two seconds bunches
+  up there. A ring gets as many frames as the plan has photos, and a line gets 80% overlap.
+- **The camera's direction isn't exported.** On a real Mini 5 Pro flight the recorded heading was about 49° off, and splat apps work it out
+  from the pictures.
+- A clip can cover several flights if the plan went from Timed to Photos after it was flown. It has to go from the end of one straight to
+  the start of the next, because the way home can pass over another flight's lines.
+- Matching has been checked on two clips from a Mini 5 Pro. No photo from a real drone has been through it yet.
 
 ## Ground heights
 

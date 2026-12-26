@@ -6,11 +6,13 @@ let usage = """
     groundline controller                    List the missions on a plugged-in DJI RC
     groundline send <plan.json> <flight> <mission-id>
                                              Replace a mission on the controller with a flight
+    groundline footage <plan.json> <folder> [export folder]
+                                             Match clips and photos to a plan, and export images for a splat
     """
 
 let support = URL.applicationSupportDirectory.appending(path: "Groundline")
 
-func load(_ path: String) async throws -> (FlightPlan, Mission, ZoneMap?) {
+func load(_ path: String) async throws -> (FlightPlan, Mission, ZoneMap?, ElevationGrid) {
     let saved = try JSONDecoder().decode(SavedPlan.self, from: Data(contentsOf: URL(filePath: path)))
     guard let plan = saved.plan else { throw PlanError.invalid("There is no plan in this file yet") }
     let ground = saved.ground.flatMap { $0.covers([plan.takeOff] + plan.places) ? $0 : nil }
@@ -19,7 +21,7 @@ func load(_ path: String) async throws -> (FlightPlan, Mission, ZoneMap?) {
     if zones == nil, let airspace = try? await AirspaceStore(file: support.appending(path: "Airspace.json")).airspace() {
         zones = await .near([plan.takeOff] + plan.places, in: airspace)
     }
-    return (plan, try Planner.mission(for: plan, over: grid, avoiding: zones), zones)
+    return (plan, try Planner.mission(for: plan, over: grid, avoiding: zones), zones, grid)
 }
 
 func controller() throws -> Controller {
@@ -32,7 +34,7 @@ do {
     let arguments = Array(CommandLine.arguments.dropFirst())
     switch arguments.first {
     case "plan" where arguments.count >= 2:
-        let (plan, mission, zones) = try await load(arguments[1])
+        let (plan, mission, zones, _) = try await load(arguments[1])
         print("\(plan.name): \(mission.flights.count) flight\(mission.flights.count == 1 ? "" : "s") on \(mission.batteries.count) batter\(mission.batteries.count == 1 ? "y" : "ies"), ground from \(mission.elevation)")
         if let survey = mission.survey {
             print((survey.bearing.map { String(format: "lines on %.0f°, ", $0) } ?? "")
@@ -72,12 +74,37 @@ do {
             print(slot.id, slot.saved.map { $0.formatted(date: .abbreviated, time: .shortened) } ?? "no date", "\(slot.waypoints) points")
         }
     case "send" where arguments.count == 4:
-        let (_, mission, _) = try await load(arguments[1])
+        let (_, mission, _, _) = try await load(arguments[1])
         guard let number = Int(arguments[2]), mission.flights.indices.contains(number - 1) else {
             throw PlanError.invalid("There is no flight \(arguments[2])")
         }
         let backup = try controller().replace(arguments[3], with: mission.flights[number - 1])
         print("Sent and checked. Close DJI Fly on the controller and open it again, or it may still show the old flight. The mission it replaced is at \(backup.path(percentEncoded: false))")
+    case "footage" where arguments.count >= 3:
+        let (plan, mission, _, ground) = try await load(arguments[1])
+        let footage = try await Footage(Footage.files(in: [URL(filePath: arguments[2])]), on: Course(plan, mission, over: ground))
+        for file in footage.files {
+            let fit = switch file.fit {
+            case .used(let legs): legs.isEmpty ? "between" : legs.map { footage.course.name(of: $0) }.joined(separator: ", ")
+            case .spare: "already covered"
+            case .otherFlight: "another flight"
+            case .noPosition: "no position"
+            }
+            print("\(file.url.lastPathComponent): \(fit)")
+        }
+        let shots = footage.shots()
+        for (index, leg) in footage.course.legs.enumerated() {
+            let clips = footage.clips(of: index).map { String(format: "%@ from %.1f to %.1f s", footage.files[$0.file].url.lastPathComponent, $0.from, $0.to) }
+            print("\(footage.course.name(of: index)): \(shots.count { $0.leg == index }) images\(footage.isVideo ? "" : ", \(leg.photos) planned")\(clips.isEmpty ? "" : ", " + clips.joined(separator: ", "))")
+        }
+        for gap in footage.gaps {
+            print(String(format: "missing on %@: %.0f of %.0f m%@", footage.course.name(of: gap.leg), gap.along.upperBound - gap.along.lowerBound,
+                         footage.course.legs[gap.leg].length, gap.photos.map { ", \($0) photos" } ?? ""))
+        }
+        if arguments.count >= 4 {
+            let export = try await FootageExport.save(footage, shots, as: plan.name, lens: mission.camera.lens, in: URL(filePath: arguments[3])) { _ in }
+            print("Saved \(export.images) images in \(export.folder.path(percentEncoded: false))")
+        }
     default:
         print(usage)
     }

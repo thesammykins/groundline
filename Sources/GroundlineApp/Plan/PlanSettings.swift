@@ -5,6 +5,7 @@ import SwiftUI
 struct PlanSettings: View {
     let editor: PlanEditor
     let send: (PlannerView.Sending) -> Void
+    let addFootage: () -> Void
     /// The drone new plans start with.
     @AppStorage("aircraft") private var lastAircraftID = "mini5pro"
     @State private var showsMore = false
@@ -270,6 +271,8 @@ struct PlanSettings: View {
             }
             .disabled(!editor.canSend)
         }
+        // A flight that has been flown has footage even if a zone has closed it since.
+        wide(Button { addFootage() } label: { filling("Add Footage") }).disabled(editor.mission == nil)
     }
 
     /// Shown all at once, so nothing moves under the pointer.
