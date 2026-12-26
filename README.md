@@ -87,7 +87,7 @@ with Groundline Link, the app in `Link`. Its APK is on the [releases page](https
 - **A facade holds one compass heading along each row** (`smoothTransition`). The files match a DJI Fly mission that uses that mode,
   but no facade has been flown yet, so fly a short one before relying on it.
 - **DJI Fly may refuse two waypoints in the same place.** On a low wall or a steep slope one pass can start exactly where the last
-  one ended, so it starts 1 m higher.
+  one ended, so it starts 1 m higher. A ring can also start or end right over take-off.
 - **Flights stop at 150 waypoints.** DJI Fly holds 200, but pilots report the RC 2 freezing on missions of 100 to 200.
 - **MTP cannot overwrite**, so a cable pulled mid-copy leaves the mission's folder empty. `Controller` notes the backup before
   it deletes anything, lists that mission as unfinished, and finishes the job when it is replaced again.

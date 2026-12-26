@@ -230,8 +230,9 @@ struct Site {
     func goingAndComing(_ stations: [Station]) -> [Station] {
         guard let first = stations.first, let last = stations.last else { return [] }
         func above(_ station: Station) -> Station {
-            Station(point: Point(0, 0), aboveGround: min(max(station.aboveGround, heights.lowerBound), heights.upperBound),
-                    tilt: station.tilt, facing: .path, stops: true, speed: Self.transitSpeed)
+            var height = min(max(station.aboveGround, heights.lowerBound), heights.upperBound)
+            if station.pass != nil, station.point.length < 0.5, abs(height - station.aboveGround) < 0.5 { height += height + 1 > heights.upperBound ? -1 : 1 }
+            return Station(point: Point(0, 0), aboveGround: height, tilt: station.tilt, facing: .path, stops: true, speed: Self.transitSpeed)
         }
         /// Passes start lower than the trip to them, so fly there first and then come down, on
         /// the side away from the subject.
@@ -239,7 +240,10 @@ struct Site {
             let trip = station.point.length
             guard station.pass != nil, station.aboveGround < heights.lowerBound, trip > Self.beside else { return [] }
             let away = if case .bearing(let bearing) = station.facing { Point(0, -1).rotated(clockwise: bearing) } else { station.point * (-1 / trip) }
-            return [Station(point: station.point + away * Self.beside, aboveGround: heights.lowerBound, tilt: station.tilt,
+            let point = station.point + away * Self.beside
+            // Take-off can be just there already.
+            guard point.length > 0.5 else { return [] }
+            return [Station(point: point, aboveGround: heights.lowerBound, tilt: station.tilt,
                             facing: station.facing, stops: true, speed: Self.transitSpeed)]
         }
         /// A waypoint's speed is for the way to the next one, so the last photo's would last all the way home. Speed up just past it.
