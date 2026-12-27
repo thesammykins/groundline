@@ -20,6 +20,10 @@ public struct SiteModel: Sendable, Equatable {
     let isBuilding: [Bool]
     /// Whether the survey left out which map grid it is on. A wrong guess puts everything 1.8 m to one side.
     public internal(set) var isGridGuessed = false
+    /// Power lines around the plan it is used for. They come from maps, so they aren't saved with it.
+    var wires = WireRoom()
+    /// Their tops, in metres from the middle of the site and above the survey's own zero.
+    public var wireTops: [(places: [Point], heights: [Double])] { wires.tops }
 
     /// In metres.
     public static let cell = 0.5

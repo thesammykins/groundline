@@ -42,6 +42,11 @@ public struct Mission: Sendable {
         return (first.zone, first.limit, found.count == flights.count && found.allSatisfy(\.1), found.map(\.0))
     }
 
+    /// How many times the drone climbs to clear power lines.
+    public var climbsOverWires: Int {
+        flights.reduce(0) { count, flight in count + zip([false] + flight.waypoints.map(\.isOverWires), flight.waypoints.map(\.isOverWires)).count { !$0 && $1 } }
+    }
+
     /// Height to set for Return to Home in DJI Fly, high enough for every flight.
     public var returnHeight: Double { flights.map(\.check.returnHeight).max() ?? 0 }
 
@@ -116,6 +121,8 @@ public struct Waypoint: Sendable {
     public let cross: Int?
     /// Close to a building, at a height worked out from what stands around it.
     public let isClose: Bool
+    /// Higher than it would be, to clear a power line.
+    public let isOverWires: Bool
 
     /// Whether the leg to the next waypoint is on one of the cross's lines, not in the turn between them.
     public func isOnCross(to next: Waypoint) -> Bool { cross != nil && cross == next.cross }
@@ -147,11 +154,12 @@ public enum CameraAction: Sendable {
 public enum FlightIssue: Error, Sendable, Equatable {
     case aboveCeiling(Double, limit: Double, waypoint: Int)
     case belowClearance(Double, limit: Double, waypoint: Int)
-    /// How far from something, and how tall that is.
-    case tooClose(Double, to: Double, limit: Double, waypoint: Int)
+    /// How far from something, what it is and how tall.
+    case tooClose(Double, to: Obstacle, Double, limit: Double, waypoint: Int)
     case belowTakeOff(Double, waypoint: Int)
     /// How tall whatever stands there is.
     case takeOffCovered(Double)
+    case wiresOverTakeOff
     case beyondDJILimit(Double)
     case noGroundData(waypoint: Int)
     case tooManyWaypoints(Int)
@@ -166,8 +174,8 @@ public enum FlightIssue: Error, Sendable, Equatable {
 
     private var waypoint: Int? {
         switch self {
-        case .aboveCeiling(_, _, let at), .belowClearance(_, _, let at), .tooClose(_, _, _, let at), .belowTakeOff(_, let at), .noGroundData(let at): at
-        case .takeOffCovered, .beyondDJILimit, .tooManyWaypoints, .tooLong, .inZone: nil
+        case .aboveCeiling(_, _, let at), .belowClearance(_, _, let at), .tooClose(_, _, _, _, let at), .belowTakeOff(_, let at), .noGroundData(let at): at
+        case .takeOffCovered, .wiresOverTakeOff, .beyondDJILimit, .tooManyWaypoints, .tooLong, .inZone: nil
         }
     }
 
@@ -182,12 +190,14 @@ public enum FlightIssue: Error, Sendable, Equatable {
             "Reaches \(m(height.rounded(.up))) above the ground. The limit here is \(m(limit))."
         case .belowClearance(let height, let limit, _):
             "Drops to \(m(height.rounded(.down))) above the ground. The least here is \(m(limit))."
-        case .tooClose(let away, let height, let limit, _):
-            "Comes within \(tenths(away)) of something \(m(height)) tall. Keep \(tenths(limit)) away."
+        case .tooClose(let away, let kind, let height, let limit, _):
+            "Comes within \(tenths(away)) of \(kind == .wire ? "a power line" : "something \(m(height)) tall"). Keep \(tenths(limit)) away."
         case .belowTakeOff:
             "The drone can’t fly below where it takes off, and this route does. Take off from lower ground."
         case .takeOffCovered(let height):
             "Something \(m(height)) tall stands where the drone takes off. Take off from open ground."
+        case .wiresOverTakeOff:
+            "A power line is too close to where the drone takes off. Take off further away from it."
         case .beyondDJILimit(let height):
             "Climbs \(m(height)) above take-off. DJI drones stop at 500 m."
         case .noGroundData:

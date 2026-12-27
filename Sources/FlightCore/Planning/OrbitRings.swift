@@ -59,7 +59,10 @@ private extension Site {
         for i in steps.indices { heights[i + 1] = max(heights[i + 1], heights[i] - steps[i] * CloseUps.slope) }
         for i in steps.indices.reversed() { heights[i] = max(heights[i], heights[i + 1] - steps[i] * CloseUps.slope) }
         return ring.indices.map { i in
-            heights[i] > before[i] ? raised(ring[i], by: heights[i] - before[i]) : ring[i]
+            guard heights[i] > before[i] else { return ring[i] }
+            var station = raised(ring[i], by: heights[i] - before[i])
+            station.isOverWires = obstacles.liftOverWires(at: station.point, up: before[i]) > 0
+            return station
         }
     }
 }

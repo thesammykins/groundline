@@ -16,6 +16,10 @@ public struct ElevationGrid: Sendable {
     public let heights: [Float]
     /// What stands on this ground, where the pilot has a survey of it.
     public var site: SiteModel?
+    /// Power lines over it, from maps.
+    public var lines: [PowerLine] = []
+    /// The same with the pilot's own and what they changed, around the plan this was last fitted to.
+    private(set) var wires = WireRoom()
     /// How far the site's heights are below these.
     private var lift = 0.0
     /// Whether the ground comes from the site's own survey.
@@ -46,11 +50,14 @@ public struct ElevationGrid: Sendable {
 
     public var isComplete: Bool { !heights.contains(where: \.isNaN) }
 
-    /// The same with the ground from the site's survey, when that reaches everywhere a plan goes. It is far more exact than either
+    /// The same with the power lines around a plan, and with the ground from the site's survey when that reaches everywhere the plan goes. It is far more exact than either
     /// national source, so rings can go lower. Only for a flight around one building: the two sources don't quite meet at the survey's edge.
     public func fitted(to plan: FlightPlan) -> ElevationGrid {
         var fitted = self
         fitted.isSurveyed = false
+        let wires = plan.wires(on: lines), places = [plan.takeOff] + plan.places, home = LocalFrame(origin: plan.takeOff)
+        // Only radar heights are far enough out to matter here.
+        fitted.wires = WireRoom(wires, around: places, in: home, margin: base == .radar30m ? base.margin : 0) { fitted.ground(at: home.coordinate($0)) }
         guard let site, case .orbit = plan.route else { return fitted }
         let frame = LocalFrame(origin: site.origin), step = max(site.side / 24, 1)
         let gaps = stride(from: 0, to: site.side, by: step).flatMap { row in
@@ -61,7 +68,8 @@ public struct ElevationGrid: Sendable {
         }.sorted()
         guard !gaps.isEmpty else { return fitted }
         fitted.lift = gaps[gaps.count / 2]
-        fitted.isSurveyed = ([plan.takeOff] + plan.places).allSatisfy { site.isKnown(at: frame.point($0)) }
+        fitted.isSurveyed = places.allSatisfy { site.isKnown(at: frame.point($0)) }
+        fitted.site!.wires = WireRoom(wires, around: places, in: frame) { site.ground(at: $0) }
         return fitted
     }
 
@@ -75,6 +83,12 @@ public struct ElevationGrid: Sendable {
         guard isSurveyed, let site else { return true }
         return site.isOpen(at: LocalFrame(origin: site.origin).point(c), 3)
     }
+
+    /// Whether there is a power line anywhere near the plan this was last fitted to.
+    public var hasWires: Bool { !wires.isEmpty }
+
+    /// How high a power line right over or under a place is, in the same heights as the ground.
+    public func wire(at c: Coordinate, for plan: FlightPlan) -> Double? { wires.top(at: LocalFrame(origin: plan.takeOff).point(c)) }
 
     /// Ground height by bilinear interpolation, or nil outside the data.
     public func ground(at c: Coordinate) -> Double? {

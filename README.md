@@ -82,7 +82,7 @@ with Groundline Link, the app in `Link`. Its APK is on the [releases page](https
 - **Photos that all look straight down can bend flat ground into a dome.** `Survey.cross` adds two lines with the camera 60° down,
   about a tenth of the photos. They come last, in the order that adds the least flying. A map saved without `cross` opens without it.
 - **Rings and rows go below the clearance setting**, down to 5 m above LiDAR ground or 15 m above radar ground, because they
-  have to see under the eaves. `Mission.lowFlying` warns, since the ground data has no trees, buildings or wires. A site model does. The trips there
+  have to see under the eaves. `Mission.lowFlying` warns, since the ground data has no trees, buildings or wires. A site model has the first two. The trips there
   and back, and Return Height, keep the clearance and also clear the subject: see `FlightPlan.tripLimits`.
 - **A facade holds one compass heading along each row** (`smoothTransition`). The files match a DJI Fly mission that uses that mode,
   but no facade has been flown yet, so fly a short one before relying on it.
@@ -253,7 +253,40 @@ Both datasets are from Geoscience Australia, so Groundline works in Australia on
 - The LiDAR service can take 1 second or 30 for the same request.
 - Requests must line up with a dataset's own grid. Otherwise the service shifts heights by up to half a cell, which was
   24 m on a steep hill.
-- Neither has trees, buildings or wires. The clearance setting has to cover those.
+- Neither has trees, buildings or wires. Power lines come from other maps, below. The clearance setting has to cover the rest.
+
+## Power lines
+
+Every flight keeps 6 m from the power lines two open maps know. It climbs over one in its way, and Return Height clears them too. A take-off
+beside a line stops the flight and offers a move. Points placed by hand stay where they are until the pilot presses Clear It.
+
+| Lines | From | Asked for |
+| --- | --- | --- |
+| Any the volunteers have drawn | OpenStreetMap, through Overpass, ODbL | For each site |
+| 66 kV and up | Geoscience Australia, CC BY 4.0 | For each site |
+
+- **Most lines along streets are on neither map.** No line on the map does not mean no wires. The pilot can draw one with Add Power Line, say one
+  is Not There, or set its height. All three go in the plan's `wires`.
+- **Neither map gives heights**, so `PowerLine.usual` goes by voltage, from what the network companies publish, and flights clear the tallest
+  that is usual:
+
+  | Voltage | Counted as |
+  | --- | --- |
+  | Up to 1 kV, and lines the pilot draws | 7 m |
+  | 11 kV | 9 m |
+  | Up to 66 kV | 20 m |
+  | 132 kV | 40 m |
+  | 275 kV | 60 m |
+  | 330 kV | 65 m |
+  | Higher | 80 m |
+  | Not given | 20 m on poles, 65 m on towers |
+
+  Nobody publishes heights for the 19 and 22 kV lines between farms, so those count as 20 m.
+- **A line is a band, not a line.** It is as wide as its crossarms, plus 4 m to each side because the two maps put the same tower up to 9 m apart.
+  One the pilot draws is 3 m to each side in all.
+- **Wires count as tight from one corner to the next**, so over a gully they are high above the ground. Over radar ground they count as 10 m higher.
+- **The maps have to be asked while there is internet.** The lines are saved with the plan. The panel says when they haven't been checked.
+- Look Up and Live and SA Power Networks have the street lines. Neither lets an app use them without permission.
 
 ## No-fly zones
 

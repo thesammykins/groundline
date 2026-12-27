@@ -156,6 +156,8 @@ private struct SideScene {
     let closeUps: [[(out: Double, height: Double)]]
     /// Where the drone is under the pointer or in Play: metres out, and height in the same datum as `ground`.
     let drone: (out: Double, height: Double)?
+    /// Power lines that go through this cut: metres out to each side of one, and the heights of the ground and of its top.
+    let wires: [(from: Double, to: Double, ground: Double, top: Double)]
     let limits: Limits
     /// Heights a pass may fly at, above the ground under it.
     let heights: ClosedRange<Double>
@@ -204,6 +206,21 @@ private struct SideScene {
             return (LocalFrame(origin: Self.place(0, by: subject)).point(place).x, here.height)
         }
         heights = plan.limits.passHeights(over: grid.source)
+        wires = editor.wires.filter { !$0.isGone }.flatMap { wire in
+            // How far each corner is from the cut, and how far out along it.
+            let line = wire.line.path.map { place -> (off: Double, out: Double) in
+                if let facade = subject as? Facade { let here = facade.position(of: place); return (here.along - facade.length / 2, here.out) }
+                let here = middle.point(place)
+                return (here.y, here.x)
+            }
+            return zip(line, line.dropFirst()).compactMap { a, b -> (from: Double, to: Double, ground: Double, top: Double)? in
+                guard (a.off < 0) != (b.off < 0) else { return nil }
+                let out = a.out + (b.out - a.out) * a.off / (a.off - b.off), ground = grid.ground(at: Self.place(out, by: subject))
+                // Wider when it goes through at an angle.
+                let half = wire.line.reach * min(hypot(b.off - a.off, b.out - a.out) / abs(b.off - a.off), 4)
+                return ground.map { (out - half, out + half, $0, $0 + wire.height) }
+            }
+        }
     }
 
     private static func place(_ out: Double, by subject: any Subject) -> Coordinate {
@@ -363,6 +380,11 @@ private struct SideCanvas: View, Animatable {
         if let orbit = scene.subject as? Orbit, let ring = zip(orbit.rings, scene.passes).first(where: { $0.0.spread == 1 })?.1 {
             let arc = Path { $0.addArc(center: at(0, base + orbit.aim), radius: ring.distance * fit.scale, startAngle: .degrees(180), endAngle: .zero, clockwise: false) }
             context.stroke(arc, with: .color(.secondary), style: StrokeStyle(lineWidth: 1, dash: [2, 4]))
+        }
+
+        for wire in scene.wires {
+            let top = at(wire.from, wire.top), foot = at(wire.to, wire.ground)
+            context.fill(Path(CGRect(x: top.x, y: top.y, width: max(foot.x - top.x, 2), height: foot.y - top.y)), with: .color(.yellow.opacity(0.7)))
         }
 
         // A wall stands for whatever is behind it, so it goes to the edge of the view.

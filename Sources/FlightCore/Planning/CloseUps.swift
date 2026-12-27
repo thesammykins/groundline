@@ -129,7 +129,7 @@ extension CloseUpRoute {
             }
             for near in flight.check.tooClose where spots[near.waypoint] != nil || spots[near.waypoint + 1] != nil {
                 tight.append(Tight(from: spots[near.waypoint], to: spots[near.waypoint + 1], away: near.away, height: near.height, limit: near.limit,
-                                   isBuilding: near.isBuilding, point: frame.point(near.place), needed: near.needed + home))
+                                   kind: near.kind, point: frame.point(near.place), needed: near.needed + home))
             }
         }
     }
@@ -159,7 +159,7 @@ public struct CloseUpRoute: Sendable {
         public let from, to: Int?
         /// How far it is from something, how tall that is, and how far the drone should keep from it.
         public let away, height, limit: Double
-        public let isBuilding: Bool
+        public let kind: Obstacle
         /// Where, and how high above the survey's own zero the drone would have to be there.
         public let point: Point
         let needed: Double
@@ -334,7 +334,7 @@ extension SiteModel {
                 low = max(low, isTall(cell) ? top + limit : Double(ground[cell]) + CloseUps.overGround)
             }
         }
-        return low
+        return max(low, wires.lowest(at: p) ?? low)
     }
 
     /// How far to keep from what is in a cell. Buildings don't grow.

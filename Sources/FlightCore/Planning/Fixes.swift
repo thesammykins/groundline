@@ -11,7 +11,7 @@ public struct Fix: Sendable, Equatable {
         case stayUnder(Double, minutes: Double, batteries: Int)
         /// Fly lower than the clearance allowed, with this much instead.
         case clearance(Double, minutes: Double, batteries: Int)
-        /// Raise points moved by hand, or add some between them, until the way past them is clear.
+        /// Raise points placed or moved by hand, or add some between them, until the way past them is clear.
         case clear
         /// Cut the area back to outside a zone.
         case keepOut(Zone.Kind)
@@ -35,7 +35,7 @@ extension Planner {
                 ?? loweredWithLessClearance(plan, under: closed.limit, over: elevation, avoiding: zones, mustFit: false) : nil
             return [lower, cutBack(plan, mission, over: elevation, avoiding: zones)].compactMap(\.self)
         }
-        if mission.closeUpProblem != nil || blocking.contains(where: \.isTakeOffCovered) {
+        if mission.closeUpProblem != nil || blocking.contains(where: \.isTakeOffCovered) || blocking.contains(.wiresOverTakeOff) {
             return [openTakeOff(for: plan, mission, over: elevation, avoiding: zones)].compactMap(\.self)
         }
         if !blocking.isEmpty, blocking.allSatisfy(\.isTooClose) {
@@ -61,6 +61,7 @@ extension Planner {
     }
 
     private static func cleared(_ plan: FlightPlan, _ mission: Mission, over elevation: ElevationGrid, avoiding zones: ZoneMap?) -> Fix? {
+        if case .points(let route) = plan.route { return overWires(route, in: plan, over: elevation, avoiding: zones) }
         guard case .orbit(var orbit) = plan.route, var wanted = orbit.closeUps, !wanted.edits.isEmpty, let site = elevation.site else { return nil }
         var plan = plan, mission = mission
         // Clearing one place bends the way past the next, so this takes them one at a time.
@@ -72,6 +73,31 @@ extension Planner {
             guard let next = try? Planner.mission(for: plan, over: elevation, avoiding: zones) else { return nil }
             if next.isReady { return Fix(kind: .clear, plan: plan) }
             mission = next
+        }
+        return nil
+    }
+
+    /// Raises points placed by hand where the way past them is too close to a power line.
+    private static func overWires(_ route: PointRoute, in plan: FlightPlan, over elevation: ElevationGrid, avoiding zones: ZoneMap?) -> Fix? {
+        guard let home = elevation.ground(at: plan.takeOff) else { return nil }
+        var plan = plan, route = route
+        for _ in 0..<10 {
+            guard !Task.isCancelled, let mission = try? Planner.mission(for: plan, over: elevation, avoiding: zones) else { return nil }
+            if mission.isReady { return Fix(kind: .clear, plan: plan) }
+            let before = route
+            for near in mission.flights.flatMap(\.check.tooClose) {
+                let frame = LocalFrame(origin: near.place)
+                guard let index = route.stops.indices.min(by: { frame.point(route.stops[$0].place).length < frame.point(route.stops[$1].place).length }),
+                      let ground = elevation.ground(at: route.stops[index].place) else { continue }
+                let height = switch route.stops[index].height {
+                case .aboveGround(let height): height
+                case .aboveTakeOff(let height): height + home - ground
+                }
+                let needed = near.needed + home - ground
+                if height < needed { route.stops[index].height = .aboveGround((needed + 0.5).rounded(.up)) }
+            }
+            guard route != before else { return nil }
+            plan.route = .points(route)
         }
         return nil
     }
@@ -90,12 +116,12 @@ extension Planner {
         return nil
     }
 
-    /// The closest open ground a survey of the site reaches, for a take-off out of its reach or under a roof or a tree.
+    /// The closest open ground, for a take-off out of a survey's reach, under a roof or a tree, or beside a power line.
     private static func openTakeOff(for plan: FlightPlan, _ mission: Mission, over elevation: ElevationGrid, avoiding zones: ZoneMap?) -> Fix? {
-        guard let site = elevation.site else { return nil }
-        let frame = LocalFrame(origin: site.origin), old = frame.point(plan.takeOff), step = 2.0, reach = site.reach - step
+        let site = elevation.site, frame = LocalFrame(origin: site?.origin ?? plan.takeOff), old = frame.point(plan.takeOff), step = 2.0, reach = site.map { $0.reach - step } ?? 60
+        let wires = site?.wires ?? elevation.wires
         let spots = stride(from: -reach, through: reach, by: step).flatMap { x in stride(from: -reach, through: reach, by: step).map { y in Point(x, y) } }
-            .filter { site.isOpen(at: $0, 3) && plan.isClear(frame.coordinate($0), by: 6) }.sorted { $0.distance(to: old) < $1.distance(to: old) }
+            .filter { wires.lowest(at: $0) == nil && site?.isOpen(at: $0, 3) != false && plan.isClear(frame.coordinate($0), by: 6) }.sorted { $0.distance(to: old) < $1.distance(to: old) }
         var failed: [Point] = [], moved = plan
         for spot in spots where failed.allSatisfy({ $0.distance(to: spot) > 8 }) {
             guard !Task.isCancelled else { return nil }

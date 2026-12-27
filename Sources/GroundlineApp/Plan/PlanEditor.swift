@@ -61,6 +61,10 @@ final class PlanEditor {
     private(set) var flight = 0
     /// The selected corner, stop, ring or row.
     var selection: Int?
+    /// The selected power line.
+    var wire: PowerLine.ID?
+    /// Where a power line the pilot is adding starts. Nil while they aren't, and empty until they have clicked.
+    private(set) var newWire: [Coordinate]?
     /// Metres along the flight, under the pointer or where Play has got to.
     var cursor: Double?
     private(set) var isPlaying = false
@@ -181,6 +185,7 @@ final class PlanEditor {
         }
         stop()
         flight = 0
+        (wire, newWire) = (nil, nil)
         change { plan in
             plan.route = route(new, for: plan)
             Self.fitCamera(&plan)
@@ -647,6 +652,34 @@ final class PlanEditor {
         use(grid, for: loadedPlaces)
     }
 
+    // MARK: Power lines
+
+    /// The map's and the pilot's own, with the ones they said aren't there.
+    var wires: [Wire] { plan?.wires(on: zoneMap?.power?.lines ?? []) ?? [] }
+    var selectedWire: Wire? { wire.flatMap { id in wires.first { $0.id == id } } }
+
+    func setHeight(_ height: Double?, of wire: Wire) {
+        change { $0.setHeight(height.map { ($0 * 10).rounded() / 10 }, of: wire.id) }
+        commit()
+    }
+
+    func setGone(_ isGone: Bool, _ wire: Wire) {
+        change { $0.setGone(isGone, wire.id) }
+        commit()
+    }
+
+    func addWire() { (wire, newWire) = (nil, []) }
+    func stopAddingWire() { newWire = nil }
+
+    /// Its start, and then its end.
+    func addWireEnd(at place: Coordinate) {
+        guard let start = newWire?.first else { return newWire = [place] }
+        guard start != place else { return }
+        newWire = nil
+        change { wire = $0.addWire(from: start, to: place) }
+        commit()
+    }
+
     // MARK: Limits
 
     /// Brings heights that no longer fit back inside the new limits.
@@ -767,11 +800,10 @@ final class PlanEditor {
             (mission, planned, paths, problem) = (nil, nil, [], nil)
             return
         }
-        // A survey of the site only counts while the plan stays inside it.
-        if ground.site != nil {
-            ground = ground.fitted(to: plan)
-            self.ground = ground
-        }
+        // A survey of the site only counts while the plan stays inside it, and power lines only where it goes.
+        ground.lines = zoneMap?.power?.lines ?? []
+        ground = ground.fitted(to: plan)
+        self.ground = ground
         wanted = (plan, ground, zoneMap)
         guard !isPlanning else { return }
         isPlanning = true
@@ -887,10 +919,10 @@ final class PlanEditor {
                 isLoadingZones = false
                 if refreshing { couldNotUpdateZones = found?.isFresh != true }
                 // Without a connection, zones that came with the plan can be better than what is on this Mac.
-                if let found, found.hasParks || !knowsZones || zoneMap?.hasParks == false {
+                if let found, !knowsZones || (found.hasParks || zoneMap?.hasParks == false) && (found.hasPower || zoneMap?.hasPower == false) {
                     if zoneMap?.matches(found) != true || saved.zones == nil { keep(found) }
                     use(found)
-                    hasNewestZones = found.hasParks
+                    hasNewestZones = found.isWhole
                 }
                 if hasNewestZones { return }
                 refreshing = false

@@ -31,7 +31,7 @@ struct FlightMap: View {
         MapCanvas(editor: editor, camera: camera, ground: editor.ground, target: camera.target, scene: MapScene(
             plan: editor.plan, survey: editor.mission?.survey, paths: editor.paths, flight: editor.flight,
             selection: editor.selection, cursor: editor.cursor, drawn: editor.drawn, takeOff: editor.glidingTakeOff ?? editor.plan?.takeOff,
-            wayHome: editor.wayHome, zones: editor.zones))
+            wayHome: editor.wayHome, zones: editor.zones, wires: editor.wires, wire: editor.wire, newWire: editor.newWire))
     }
 }
 
@@ -48,6 +48,10 @@ private struct MapScene {
     /// The straight line home, when it goes over a height limit.
     var wayHome: WayHome?
     var zones: [Zone] = []
+    var wires: [Wire] = []
+    /// The selected one.
+    var wire: PowerLine.ID?
+    var newWire: [Coordinate]?
 
     var path: FlightPath? { paths.isEmpty ? nil : paths[min(flight, paths.count - 1)] }
 }
@@ -195,6 +199,7 @@ private final class HandlesView: NSView {
     var scene = MapScene() {
         didSet {
             needsDisplay = true
+            if scene.wires != oldValue.wires { wires = scene.wires.map { ($0, $0.line.path.map(MKMapPoint.init)) } }
             if scene.zones != oldValue.zones { zones = scene.zones.compactMap(ZoneArt.init) }
             // A new route can run over a name, but names that jump about in a drag are worse.
             if drag == nil, scene.zones != oldValue.zones || scene.paths.count != oldValue.paths.count || scene.path?.length != oldValue.path?.length
@@ -202,6 +207,10 @@ private final class HandlesView: NSView {
         }
     }
     private var zones: [ZoneArt] = []
+    private var wires: [(wire: Wire, corners: [MKMapPoint])] = []
+    private var hoveredWire: PowerLine.ID? { didSet { if hoveredWire != oldValue { needsDisplay = true } } }
+    /// Where the pointer is while a power line is added.
+    private var pointer: CGPoint?
     /// Where each zone's name starts. They move with the map and are placed again once it stops.
     private var labels: [Zone.ID: MKMapPoint] = [:]
     private var areLabelsPlaced = false
@@ -316,6 +325,21 @@ private final class HandlesView: NSView {
         }
     }
 
+    /// The power line under a point.
+    private func wire(at point: CGPoint) -> PowerLine.ID? {
+        guard let projection else { return nil }
+        let here = Point(point.x, point.y)
+        var best: (away: Double, id: PowerLine.ID)?
+        for (wire, corners) in wires {
+            let line = corners.map(projection.point).map { Point($0.x, $0.y) }
+            for (a, b) in zip(line, line.dropFirst()) {
+                let away = here.distance(to: a, b)
+                if away < best?.away ?? 8 { best = (away, wire.id) }
+            }
+        }
+        return best?.id
+    }
+
     /// Metres along the shown flight where its line passes under a point.
     private func along(at point: CGPoint) -> Double? {
         guard let projection, let path = scene.path else { return nil }
@@ -330,7 +354,7 @@ private final class HandlesView: NSView {
     // MARK: Pointer
 
     override func hitTest(_ point: NSPoint) -> NSView? {
-        drag != nil || handle(at: convert(point, from: superview)) != nil ? self : nil
+        drag != nil || scene.newWire == nil && handle(at: convert(point, from: superview)) != nil ? self : nil
     }
 
     override func scrollWheel(with event: NSEvent) { map.scrollWheel(with: event) }
@@ -341,6 +365,7 @@ private final class HandlesView: NSView {
         guard let handle = handle(at: point) else { return }
         window?.makeFirstResponder(self)
         editor.stop()
+        editor.wire = nil
         var offset = CGSize.zero
         if handle == .wall, case .facade(let facade) = scene.plan?.route,
            let middle = projection?.point(MKMapPoint(facade.place(along: facade.length / 2, out: 0))) {
@@ -369,20 +394,33 @@ private final class HandlesView: NSView {
 
     override func mouseMoved(with event: NSEvent) {
         guard drag == nil else { return }
-        let point = convert(event.locationInWindow, from: nil), isOverHandle = handle(at: point) != nil
-        if isOverHandle { NSCursor.openHand.set() } else if editor.mode == .points { NSCursor.crosshair.set() } else { NSCursor.arrow.set() }
+        let point = convert(event.locationInWindow, from: nil)
+        if scene.newWire != nil {
+            pointer = point
+            needsDisplay = true
+            return NSCursor.crosshair.set()
+        }
+        let isOverHandle = handle(at: point) != nil
+        hoveredWire = isOverHandle ? nil : wire(at: point)
+        if isOverHandle { NSCursor.openHand.set() } else if hoveredWire != nil { NSCursor.pointingHand.set() } else if editor.mode == .points { NSCursor.crosshair.set() } else { NSCursor.arrow.set() }
         if !editor.isPlaying { editor.cursor = isOverHandle ? nil : along(at: point) }
     }
 
     override func mouseExited(with event: NSEvent) {
         guard drag == nil else { return }
         NSCursor.arrow.set()
+        (hoveredWire, pointer) = (nil, nil)
         if !editor.isPlaying { editor.cursor = nil }
     }
 
     func clickedMap(at point: CGPoint) {
         window?.makeFirstResponder(self)
-        guard editor.mode == .points, let place = projection?.coordinate(point) else { return }
+        guard let place = projection?.coordinate(point), scene.plan != nil else { return }
+        if scene.newWire != nil { return editor.addWireEnd(at: place) }
+        let wire = wire(at: point), wasChosen = scene.wire != nil
+        editor.wire = wire
+        // With one chosen, a click beside it only means the pilot is done with it.
+        guard wire == nil, !wasChosen, editor.mode == .points else { return }
         editor.addStop(at: place, along: along(at: point))
     }
 
@@ -393,7 +431,7 @@ private final class HandlesView: NSView {
         case .rightArrow: editor.nudgeSelection(east: step, north: 0)
         case .upArrow: editor.nudgeSelection(east: 0, north: step)
         case .downArrow: editor.nudgeSelection(east: 0, north: -step)
-        case .delete, .backspace, .deleteForward: editor.removeSelection()
+        case .delete, .backspace, .deleteForward: if let wire = editor.selectedWire { editor.setGone(true, wire) } else { editor.removeSelection() }
         default: super.keyDown(with: event)
         }
     }
@@ -411,6 +449,7 @@ private final class HandlesView: NSView {
         context.setLineCap(.round)
         let pen = Pen(context: context), accent = NSColor.controlAccentColor
         drawZones(plan, projection, pen)
+        drawWires(projection, pen)
         switch plan.route {
         case .survey, .points:
             drawFlight(plan, projection, pen)
@@ -490,6 +529,40 @@ private final class HandlesView: NSView {
                 draw(text, at: CGPoint(x: place.x, y: place.y + 8 + Double(index) * 15), size: 12, .white, centred: false)
             }
         }
+    }
+
+    /// Power lines, with a dot at each pole and a band as wide as they could be out. Yellow, because a map's cross is orange.
+    private func drawWires(_ projection: Projection, _ pen: Pen) {
+        let context = pen.context, ink = NSColor.systemYellow, view = bounds.insetBy(dx: -40, dy: -40)
+        for (wire, corners) in wires {
+            let points = corners.map(projection.point), line = CGMutablePath(), isUnder = wire.id == scene.wire || wire.id == hoveredWire
+            line.addLines(between: points)
+            guard let first = corners.first, line.boundingBox.intersects(view) else { continue }
+            if !wire.isGone {
+                context.setLineCap(.butt)
+                pen.stroke(line, ink.withAlphaComponent(0.25), 2 * wire.line.reach * MKMapPointsPerMeterAtLatitude(first.coordinate.latitude) * projection.scale)
+                context.setLineCap(.round)
+            }
+            // One that isn't there is still there to put back.
+            if wire.isGone {
+                context.setLineDash(phase: 0, lengths: [5, 6])
+                pen.stroke(line, isUnder ? ink : .white.withAlphaComponent(0.6), isUnder ? 3 : 1.5)
+                context.setLineDash(phase: 0, lengths: [])
+                continue
+            }
+            pen.stroke(line, Pen.casing, isUnder ? 5.5 : 4)
+            pen.stroke(line, ink, isUnder ? 3.5 : 2)
+            // Zoomed out, they would run into each other.
+            let gaps = zip(points, points.dropFirst()).map { hypot($0.x - $1.x, $0.y - $1.y) }.sorted()
+            guard let gap = gaps.dropFirst(gaps.count / 2).first, gap > 24 else { continue }
+            for point in points where view.contains(point) { pen.dot(point, 3.5, .black, ink, width: 1.5) }
+        }
+        guard let start = scene.newWire?.first.map({ projection.point(MKMapPoint($0)) }) else { return }
+        let line = CGMutablePath()
+        line.addLines(between: [start, pointer ?? start])
+        pen.stroke(line, Pen.casing, 5.5)
+        pen.stroke(line, ink, 3.5)
+        pen.dot(start, 3.5, .black, ink)
     }
 
     /// Finds each zone's name the spot inside it that is furthest from the route, the corners and other names.

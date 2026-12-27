@@ -134,6 +134,15 @@ struct ProfileView: View {
         context.fill(hill, with: .color(.primary.opacity(0.13)))
         context.stroke(trace { $0.ground + ceiling }, with: .color(.secondary), lineWidth: 1)
 
+        // Power lines, up from the ground.
+        var lines = Path()
+        for (a, b) in zip(path.samples, path.samples.dropFirst()) {
+            guard let top = [a.wire, b.wire].compactMap(\.self).max() else { continue }
+            let left = scale.x(a.along), y = scale.y(top)
+            lines.addRect(CGRect(x: left, y: y, width: max(scale.x(b.along) - left, 1), height: scale.y(min(a.ground, b.ground)) - y))
+        }
+        context.fill(lines, with: .color(.yellow.opacity(0.7)))
+
         var inside = Path(), cross = Path(), outside = Path()
         for (a, b) in zip(path.samples, path.samples.dropFirst()) where b.along <= path.length * editor.drawn {
             let from = CGPoint(x: scale.x(a.along), y: scale.y(a.height)), to = CGPoint(x: scale.x(b.along), y: scale.y(b.height))

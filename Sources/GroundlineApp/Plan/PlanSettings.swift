@@ -26,6 +26,7 @@ struct PlanSettings: View {
             if let plan = editor.plan {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) {
+                        if let newWire = editor.newWire { Text("Click where the power line \(newWire.isEmpty ? "starts" : "ends").").frame(maxWidth: .infinity, alignment: .leading) } else if let wire = editor.selectedWire { self.wire(wire) } else {
                         camera(plan)
                         shape(plan.route)
                         if let detail = editor.detail { self.detail(detail) }
@@ -43,6 +44,7 @@ struct PlanSettings: View {
                             more(plan.route)
                             limits(plan.limits)
                         }
+                        }
                     }
                     .besideScrollBar()
                 }
@@ -57,6 +59,29 @@ struct PlanSettings: View {
         .font(.callout)
         // Undoing a choice of drone counts too.
         .onChange(of: editor.plan?.aircraftID) { _, id in if let id { lastAircraftID = id } }
+    }
+
+    // MARK: A power line
+
+    /// No open map says how high one is, so the pilot can.
+    @ViewBuilder private func wire(_ wire: Wire) -> some View {
+        Text(wire.line.name).font(.system(size: 15))
+        if wire.isGone { wide(Button { editor.setGone(false, wire) } label: { filling("Put Back") }) } else {
+            HStack(spacing: 6) {
+                Metres(name: "Height", value: wire.height) { set($0, wire) }
+                Stepper("Height", onIncrement: { set(wire.height + 0.5, wire) }, onDecrement: { set(wire.height - 0.5, wire) }).labelsHidden()
+            }
+            Text(wire.isSet ? "You set this" : "Usually \(Int(wire.line.usual.lowerBound)) to \(metres(wire.line.usual.upperBound))").foregroundStyle(.secondary)
+            HStack(spacing: 8) {
+                if wire.isSet { wide(Button { editor.setHeight(nil, of: wire) } label: { filling("Put Back") }) }
+                wide(Button { editor.setGone(true, wire) } label: { filling(wire.line.isDrawn ? "Delete" : "Not There") })
+            }
+        }
+        wide(Button { editor.wire = nil } label: { filling("Done") }.keyboardShortcut(.cancelAction))
+    }
+
+    private func set(_ height: Double, _ wire: Wire) {
+        editor.setHeight(min(max(height, FlightPlan.wireHeights.lowerBound), FlightPlan.wireHeights.upperBound), of: wire)
     }
 
     // MARK: Settings
@@ -282,6 +307,12 @@ struct PlanSettings: View {
         if !editor.isLoadingGround, !editor.groundFailed {
             zoneNotes(plan)
             airspaceMap(plan)
+            // Close-ups by themselves say how they get past things.
+            if trouble?.isBlocking != true, let mission = editor.mission, editor.ground?.hasWires == true {
+                let climbs = mission.climbsOverWires
+                Text(climbs > 0 ? "Climbs in \(count(climbs, "place")) to stay \(metres(FlightPlan.wireClearance)) from power lines on the map." : "Stays \(metres(FlightPlan.wireClearance)) from power lines on the map.")
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
         if trouble?.isBlocking != true {
             VStack(spacing: 8) {
@@ -338,10 +369,13 @@ struct PlanSettings: View {
         if editor.isLoadingZones {
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
-                Text("Checking no-fly zones").foregroundStyle(.secondary)
+                Text("Checking no-fly zones and power lines").foregroundStyle(.secondary)
             }
         } else if let map = editor.zoneMap, editor.knowsZones {
-            if !map.hasParks { Text("National parks haven’t been checked. Connect to the internet.").fixedSize(horizontal: false, vertical: true) }
+            if !map.isWhole {
+                Text("\(map.hasPower ? "National parks" : map.hasParks ? "Power lines" : "National parks and power lines") haven’t been checked. Connect to the internet.")
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if map.isOld {
                 Text("This airspace map is \(map.age) old, so zones may have changed." + (editor.couldNotUpdateZones ? " Connect to the internet to update it." : ""))
                     .fixedSize(horizontal: false, vertical: true)
@@ -350,7 +384,7 @@ struct PlanSettings: View {
                 Text("No known zones here, on \(map.month) airspace map.").foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         } else {
-            Text("No-fly zones haven’t been checked. Connect to the internet.").fixedSize(horizontal: false, vertical: true)
+            Text("No-fly zones and power lines haven’t been checked. Connect to the internet.").fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -465,6 +499,10 @@ extension PlanEditor {
             }
             if case .aboveCeiling(_, let limit, _) = issue, case .tower = plan.route, let top = passes.map(\.height).max(), top > limit {
                 return ("The top ring would be \(metres(top.rounded(.up))) above the ground. The limit here is \(metres(limit)).", true)
+            }
+            // The height of the line is what decides this one, not the height of the plan.
+            if case .aboveCeiling(let height, let limit, let waypoint) = issue, mission.flights[first].waypoints.dropFirst(max(waypoint - 1, 0)).prefix(3).contains(where: \.isOverWires) {
+                return ("Clearing a power line would take the drone \(metres(height.rounded(.up))) above the ground. The limit here is \(metres(limit)).", true)
             }
             return (issue.summary + on(blocked), true)
         }

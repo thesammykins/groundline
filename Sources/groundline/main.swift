@@ -17,11 +17,12 @@ func load(_ path: String) async throws -> (FlightPlan, Mission, ZoneMap?, Elevat
     let saved = try JSONDecoder().decode(SavedPlan.self, from: Data(contentsOf: URL(filePath: path)))
     guard let plan = saved.plan else { throw PlanError.invalid("There is no plan in this file yet") }
     let ground = saved.ground.flatMap { $0.covers([plan.takeOff] + plan.places) ? $0 : nil }
-    let grid = if let ground { ground } else { try await Elevation.grid(takeOff: plan.takeOff, places: plan.places) }
+    var grid = if let ground { ground } else { try await Elevation.grid(takeOff: plan.takeOff, places: plan.places) }
     var zones = saved.zones.flatMap { $0.covers([plan.takeOff] + plan.places) ? $0 : nil }
     if zones == nil, let airspace = try? await AirspaceStore(file: support.appending(path: "Airspace.json")).airspace() {
         zones = await .near([plan.takeOff] + plan.places, in: airspace)
     }
+    grid.lines = zones?.power?.lines ?? []
     return (plan, try Planner.mission(for: plan, over: grid, avoiding: zones), zones, grid.fitted(to: plan))
 }
 
@@ -61,6 +62,8 @@ do {
             // The name in brackets is what goes in the plan's `approvals`.
             for zone in zones.zones where mission.zones.contains(zone.id) { print("  passes through \(zone.name), \(zone.kind.rawValue) (\(zone.id))") }
         } else { print("no-fly zones not checked") }
+        if zones?.hasPower != true { print("power lines not checked") }
+        if mission.climbsOverWires > 0 { print("climbs in \(mission.climbsOverWires) place\(mission.climbsOverWires == 1 ? "" : "s") to stay 6 m from power lines") }
         for (index, flight) in mission.flights.enumerated() {
             let c = flight.check
             let turns = flight.timed.count { $0.isInTurn }

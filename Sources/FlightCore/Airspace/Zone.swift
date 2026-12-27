@@ -85,7 +85,7 @@ extension Zone.Shape: Codable {
     }
 }
 
-/// The zones near a plan, saved with it so it still warns without a connection.
+/// The zones and power lines near a plan, saved with it so it still warns without a connection.
 public struct ZoneMap: Sendable, Codable, Equatable {
     public let zones: [Zone]
     /// When OpenAIP last drew the airspace.
@@ -94,22 +94,29 @@ public struct ZoneMap: Sendable, Codable, Equatable {
     public let fetched: Date
     /// False when the parks could not be looked up.
     public let hasParks: Bool
+    /// Nil when no map of them could be looked up, and in files from before they were.
+    public let power: PowerMap?
     private let box: Box
+
+    /// Whether everything answered.
+    public var isWhole: Bool { hasParks && hasPower }
+    public var hasPower: Bool { power?.isWhole == true }
 
     /// How far around a plan zones are looked for, and how much of that has to be left as it moves.
     private static let reach = 5_000.0, spare = 1_000.0
 
     public static func near(_ places: [Coordinate], in airspace: Airspace) async -> ZoneMap {
         let box = Box(around: places, by: reach)
+        async let power = PowerMap.near(box)
         let parks = try? await Parks.zones(in: box)
-        return ZoneMap(zones: airspace.zones(in: box) + (parks ?? []), drawn: airspace.drawn, fetched: airspace.fetched, hasParks: parks != nil, box: box)
+        return await ZoneMap(zones: airspace.zones(in: box) + (parks ?? []), drawn: airspace.drawn, fetched: airspace.fetched, hasParks: parks != nil, power: power, box: box)
     }
 
     public func covers(_ places: [Coordinate]) -> Bool { box.contains(Box(around: places, by: Self.spare)) }
 
     /// Whether the zones are the same, however long ago they were asked for.
     public func matches(_ other: ZoneMap) -> Bool {
-        zones == other.zones && drawn == other.drawn && hasParks == other.hasParks && box == other.box
+        zones == other.zones && drawn == other.drawn && hasParks == other.hasParks && power == other.power && box == other.box
     }
 
     /// Any zone this close to these places.

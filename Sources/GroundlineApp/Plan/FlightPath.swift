@@ -10,7 +10,9 @@ struct FlightPath: Sendable {
         /// In the same datum as `ground`.
         let height: Double
         let place: MKMapPoint
-        /// Over the ceiling or under the clearance.
+        /// The top of a power line right over or under it, in the same datum.
+        let wire: Double?
+        /// Over the ceiling, under the clearance or too close to a power line.
         let isOutside: Bool
         /// Somewhere the drone can't go.
         let isInZone: Bool
@@ -80,14 +82,14 @@ struct FlightPath: Sendable {
             let next = flight.waypoints[index + 1], there = frame.point(next.place)
             let length = hypot(there.x - here.x, there.y - here.y)
             let steps = max(1, Int((length / 2).rounded(.up)))
-            let lowest = plan.tripLimits.lowest(from: waypoint, to: next, over: ground.source) - 0.05
+            let isNearWires = flight.check.isNearWires(after: index), lowest = plan.tripLimits.lowest(from: waypoint, to: next, over: ground.source) - 0.05
             for step in (index == 0 ? 0 : 1)...steps {
                 let t = Double(step) / Double(steps)
                 let place = frame.coordinate(Point(here.x + (there.x - here.x) * t, here.y + (there.y - here.y) * t))
                 guard let below = ground.ground(at: place) else { continue }
                 let height = waypoint.height + (next.height - waypoint.height) * t + home
-                samples.append(Sample(along: along + length * t, ground: below, height: height, place: MKMapPoint(place),
-                                      isOutside: height - below > ceiling || height - below < lowest,
+                samples.append(Sample(along: along + length * t, ground: below, height: height, place: MKMapPoint(place), wire: ground.wire(at: place, for: plan),
+                                      isOutside: height - below > ceiling || height - below < lowest || isNearWires,
                                       isInZone: zones.isClosed(place, aboveGround: height - below, ground: below),
                                       pass: waypoint.pass == next.pass ? next.pass : nil, isOnCross: waypoint.isOnCross(to: next)))
             }

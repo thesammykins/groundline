@@ -49,6 +49,7 @@ struct PlannerView: View {
                         FlightMap(editor: editor, camera: camera)
                             .frame(width: isFromSide ? (space.size.width - Self.settingsWidth) * 0.4 : nil)
                             .overlay(alignment: .bottomLeading) { if editor.zoneMap != nil { credit } }
+                            .overlay(alignment: .topTrailing) { if isPlanned { addWire } }
                             .overlay { if !isPlanned { StartView(editor: editor, camera: camera, place: $place, isSearching: $isSearching) } }
                         if isFromSide { SideView(editor: editor) }
                     }
@@ -128,9 +129,23 @@ struct PlannerView: View {
         }
     }
 
-    /// OpenAIP's licence asks for its name and a link wherever its zones are shown. The rest are in About Groundline.
+    @ViewBuilder private var addWire: some View {
+        Group {
+            if editor.newWire == nil { Button("Add Power Line") { editor.addWire() } } else {
+                Button("Cancel") { editor.stopAddingWire() }.keyboardShortcut(.cancelAction)
+            }
+        }
+        // In the dark a button lets the map through.
+        .background(Color(nsColor: .windowBackgroundColor), in: .rect(cornerRadius: 6))
+        .padding(10)
+    }
+
+    /// Two licences ask for a name and a link wherever what they cover is shown. The rest are in About Groundline.
     private var credit: some View {
-        Link("OpenAIP", destination: URL(string: "https://www.openaip.net")!)
+        HStack(spacing: 8) {
+            Link("OpenAIP", destination: URL(string: "https://www.openaip.net")!)
+            if editor.zoneMap?.power != nil { Link("© OpenStreetMap", destination: URL(string: "https://www.openstreetmap.org/copyright")!) }
+        }
             .font(.system(size: 10))
             .foregroundStyle(.white)
             .shadow(color: .black.opacity(0.8), radius: 1.5)

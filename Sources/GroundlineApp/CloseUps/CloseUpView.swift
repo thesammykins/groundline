@@ -247,7 +247,7 @@ struct CloseUpView: View {
     /// "Only 3.9 m from the building after point 12".
     private static func warning(_ tight: CloseUpRoute.Tight) -> String {
         let place = tight.from.map { tight.to == nil ? "on the way home" : "after point \($0 + 1)" } ?? "on the way in"
-        return "Only \(tenths(tight.away)) from \(tight.isBuilding ? "a building" : "something \(metres(tight.height)) tall") \(place). Keep \(tenths(tight.limit)) away."
+        return "Only \(tenths(tight.away)) from \(tight.kind.name(metres(tight.height))) \(place). Keep \(tenths(tight.limit)) away."
     }
 
     /// How far the survey can be relied on.
@@ -358,12 +358,22 @@ private struct PointSettings: View {
 
     private func nearest(_ place: (point: Point, height: Double)) -> String {
         guard let site = model.site, let clearance = model.clearance, let near = site.neighbour(of: place.point, height: place.height, within: 12, keeping: clearance) else { return "Nothing within 12 m" }
-        return near.isBuilding ? "\(tenths(near.away)) from a building" : "\(tenths(near.away)) from something \(metres(near.height)) tall"
+        return "\(tenths(near.away)) from \(near.kind.name(metres(near.height)))"
+    }
+}
+
+private extension Obstacle {
+    func name(_ height: String) -> String {
+        switch self {
+        case .building: "a building"
+        case .wire: "a power line"
+        case .other: "something \(height) tall"
+        }
     }
 }
 
 /// A length that can be typed.
-private struct Metres: View {
+struct Metres: View {
     let name: String
     let value: Double
     let set: (Double) -> Void

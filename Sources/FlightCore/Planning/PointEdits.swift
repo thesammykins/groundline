@@ -220,7 +220,7 @@ extension SiteModel {
     public struct Neighbour: Sendable {
         /// How far it is, how tall, and how far the drone should keep from it.
         public let away, height, limit: Double
-        public let isBuilding: Bool
+        public let kind: Obstacle
         /// Its nearest part, and how high that is above the survey's own zero.
         public let point: Point
         public let level: Double
@@ -234,8 +234,9 @@ extension SiteModel {
             let away = hypot(across, max(height - top, 0))
             if away < nearest?.away ?? metres { nearest = (away, cell, top) }
         }
+        if let wire = wires.neighbour(of: p, up: height, within: min(metres, nearest?.away ?? metres)) { return wire }
         return nearest.map { away, cell, top in
-            Neighbour(away: away, height: top - Double(ground[cell]), limit: limit(cell, clearance), isBuilding: isBuilding[cell], point: point(cell), level: min(top, height))
+            Neighbour(away: away, height: top - Double(ground[cell]), limit: limit(cell, clearance), kind: isBuilding[cell] ? .building : .other, point: point(cell), level: min(top, height))
         }
     }
 
@@ -244,7 +245,7 @@ extension SiteModel {
         func isClear(_ p: Point) -> Bool { lowest(at: p, beside: building, keeping: clearance, byHand: true) <= height + 0.005 }
         var p = wanted
         for _ in 0..<40 {
-            var worst: (short: Double, from: Point)?
+            var worst = wires.push(p, up: height)
             near(p, clearance.furthest) { cell, across in
                 guard isTall(cell), let top = self.height(of: cell) else { return }
                 let limit = limit(cell, clearance), over = max(height - top, 0)

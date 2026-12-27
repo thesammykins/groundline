@@ -253,6 +253,10 @@ struct CloseUpScene: View {
         guard let route = model.route else { return }
         context.stroke(rings(eye), with: .color(plain.opacity(isOnPhoto ? 0.45 : 0.16)), lineWidth: 1)
         walls(route, eye, ink, in: context)
+        var wires = Path()
+        for wire in model.site?.wireTops ?? [] where wire.places[0].length < shape.wide * 1.5 { wires.addPath(eye.path(zip(wire.places, wire.heights).map(spot))) }
+        context.stroke(wires, with: .color(.black.opacity(0.35)), style: StrokeStyle(lineWidth: 4, lineCap: .round))
+        context.stroke(wires, with: .color(.yellow), style: StrokeStyle(lineWidth: 2, lineCap: .round))
 
         let spots = route.spots, tight = Set(route.tight.flatMap { near in near.from.flatMap { from in near.to == from + 1 ? from : nil }.map { [$0] } ?? [] })
         var seen = Path(), hidden = Path(), past = Path(), close = Path(), index = 0
