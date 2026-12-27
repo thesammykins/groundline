@@ -13,8 +13,16 @@ struct OverheadPhoto {
         let area = MKMapRect(x: middle.x - reach, y: middle.y - reach, width: reach * 2, height: reach * 2)
         // As fine as it comes, with nothing around it.
         let side = (metres * 2 / 0.25).rounded()
-        guard let picture = await MissionPicture.satellite(area, size: CGSize(width: side, height: side)), let image = picture.image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
+        guard let picture = await MissionPicture.satellite(area, size: CGSize(width: side, height: side)), let image = picture.image.cgImage(forProposedRect: nil, context: nil, hints: nil).flatMap(plain) else { return nil }
         return OverheadPhoto(image: image, area: picture.area)
+    }
+
+    /// With 8 bits a channel. On some displays Apple's has 16, which Metal's texture loader can't read.
+    private static func plain(_ image: CGImage) -> CGImage? {
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let context = CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: 0, space: space, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
+        context.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        return context.makeImage()
     }
 
     /// Where a place is in it, across and then down, from 0 to 1. Counted from metres east and north of `origin`, then nothing, then 1.

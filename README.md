@@ -165,6 +165,7 @@ added and deleted at random, none came closer either. Fly the first one with a t
   So strong and weak edges count nearly the same, and which way they run counts too.
 - **Apple's photo never comes finer than about 25 cm a point.** Ask for a smaller area and it sends a bigger one without saying so.
   `MissionPicture.satellite` gives back the area it really shows.
+- **On some displays Apple's photo has 16 bits a channel**, which Metal's texture loader can't read. `OverheadPhoto` redraws it with 8.
 - **`SiteModel` is the highest thing over every half metre**, and the ground under it. Its heights are only ever used as differences from
   the ground at take-off, the same as `ElevationGrid`.
 - **With either, the rings use its ground too**, and climb over trees in their way. It has to reach take-off and everywhere the plan goes.
