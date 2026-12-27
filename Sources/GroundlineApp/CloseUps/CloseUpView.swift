@@ -176,7 +176,7 @@ struct CloseUpView: View {
                         .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).padding(.top, 8)
                     wide(Button { model.chooseFootage() } label: { filling("Add Footage") }.buttonStyle(.borderedProminent))
                 }
-                Text("\(model.hasSavedArea ? "The area is in Downloads. " : "The government’s free LiDAR also shows most wires. ")Upload the area to ELVIS and tick the newest Point Clouds. It emails you a link to a file, often several GB.")
+                Text("\(model.savedArea.map { "“\($0)” is in Downloads. " } ?? "The government’s free LiDAR also shows most wires. ")In ELVIS, press Order Data, then Load File, and choose the area. Search, tick the newest Point Clouds, and it emails you a link to a file, often several GB.")
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).padding(.top, 16)
                 wide(Button { model.orderLiDAR() } label: { filling("Save Area and Open ELVIS") })
                 wide(Button { model.chooseLiDAR() } label: { filling("Add LiDAR File") })

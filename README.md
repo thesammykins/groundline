@@ -107,8 +107,9 @@ Object Capture. That took 3 minutes on an M-series Mac for 187 images, and it ca
 
 **From LiDAR.**
 
-1. Press Save Area and Open ELVIS. That puts the area in Downloads as a shapefile.
-2. Upload it to [ELVIS](https://elevation.fsdf.org.au), tick the newest Point Clouds, and wait for its email. Files can be several GB.
+1. Press Save Area and Open ELVIS. That puts the area in Downloads as one JSON file.
+2. In [ELVIS](https://elevation.fsdf.org.au), press Order Data, then Load File, and choose it. Search, tick the newest Point Clouds, and wait for
+   its email. Files can be several GB.
 3. Press Add LiDAR File and choose the ZIP as it came. Groundline keeps only what is around the plan, and saves it with the plan.
 
 Every point can be changed, in 3D or from above. Drag one to move it, pull its arrow for height, or type how far east and north it goes and

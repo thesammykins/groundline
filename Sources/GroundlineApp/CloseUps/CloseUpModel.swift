@@ -37,7 +37,7 @@ final class CloseUpModel {
     let editor: PlanEditor
     private(set) var step: Step?
     private(set) var problem: String?
-    private(set) var hasSavedArea = false
+    private(set) var savedArea: String?
     private(set) var isPlaying = false
     /// Metres along the close-ups.
     var at = 0.0
@@ -311,10 +311,10 @@ final class CloseUpModel {
     /// Puts the area in Downloads and opens the government's LiDAR site, which asks for it.
     func orderLiDAR() {
         guard let orbit, let plan = editor.plan else { return }
-        let name = "\(plan.name) area".replacing("/", with: "-").replacing(":", with: "-")
+        let name = "\(plan.name) area.json".replacing("/", with: "-").replacing(":", with: "-")
         do {
-            try AreaFile.data(around: orbit.centre, reach: reach + 30).write(to: .downloadsDirectory.appending(path: "\(name).zip"))
-            hasSavedArea = true
+            try AreaFile.data(around: orbit.centre, reach: reach + 30).write(to: .downloadsDirectory.appending(path: name))
+            savedArea = name
             problem = nil
             NSWorkspace.shared.open(URL(string: "https://elevation.fsdf.org.au/")!)
         } catch { problem = error.localizedDescription }
