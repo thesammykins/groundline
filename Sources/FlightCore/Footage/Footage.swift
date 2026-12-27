@@ -108,19 +108,19 @@ public struct Footage: Sendable {
         for index in clips.indices {
             try Task.checkCancellation()
             var trace = clips[index].coarse
-            guard let (flight, found) = Self.flight(of: trace, on: course, among: course.flights.indices, after: flown, where: Self.isFlown) else { continue }
+            guard let (flight, found) = Self.flight(of: trace, on: course, among: course.flights.indices, after: flown, where: { Self.isFlown($0, $1, on: course) }) else { continue }
             var flights = flight...flight
             trace = found
             // The drone may have flown as one what the plan now has as more, if it was changed from Timed to Photos since. Then it went from
             // the end of one straight to the start of the next. A trip there or home can pass over other flights' lines.
             while let last = trace.lastIndex(where: { $0.along != nil }), last + 1 < trace.count, course.ends(flights.upperBound, at: trace[last].along!),
-                  let (next, rest) = Self.flight(of: Array(trace[(last + 1)...]), on: course, among: flights.upperBound + 1..<course.flights.count, after: flown, where: Self.isFlown),
+                  let (next, rest) = Self.flight(of: Array(trace[(last + 1)...]), on: course, among: flights.upperBound + 1..<course.flights.count, after: flown, where: { Self.isFlown($0, $1, on: course) }),
                   course.starts(next, at: rest.first { $0.along != nil }!.along!) {
                 trace.replaceSubrange((last + 1)..., with: rest)
                 flights = flights.lowerBound...next
             }
             while let first = trace.firstIndex(where: { $0.along != nil }), first > 0, course.starts(flights.lowerBound, at: trace[first].along!),
-                  let (before, rest) = Self.flight(of: Array(trace[..<first]), on: course, among: 0..<flights.lowerBound, after: flown, where: Self.isFlown),
+                  let (before, rest) = Self.flight(of: Array(trace[..<first]), on: course, among: 0..<flights.lowerBound, after: flown, where: { Self.isFlown($0, $1, on: course) }),
                   course.ends(before, at: rest.last { $0.along != nil }!.along!) {
                 trace.replaceSubrange(..<first, with: rest)
                 flights = before...flights.upperBound
@@ -255,8 +255,8 @@ public struct Footage: Sendable {
     /// The flight that something was taken on. Rows that look different ways can share their places, and be on different flights. Then the
     /// camera's tilt tells them apart, or else it is the next one the pilot hasn't flown yet.
     private static func flight(of seen: [Fix], on course: Course, among flights: Range<Int>, after flown: Set<Int>,
-                               where isFlown: ([Fix]) -> Bool) -> (Int, [Fix])? {
-        let found = flights.map { ($0, follow(seen, along: course.nodes[course.flights[$0]])) }.filter { isFlown($0.1) }
+                               where isFlown: (_ flight: Int, _ trace: [Fix]) -> Bool) -> (Int, [Fix])? {
+        let found = flights.map { ($0, follow(seen, along: course.nodes[course.flights[$0]])) }.filter { isFlown($0.0, $0.1) }
         /// How much of it is on the route, and how far out the tilt is there.
         let fits = found.map { _, trace in
             let on = trace.filter { $0.along != nil }, tilts = on.compactMap { fix in fix.tilt.map { abs($0 - course.node(at: fix.along!).tilt) } }
@@ -351,9 +351,11 @@ public struct Footage: Sendable {
     }
 
     /// Whether a clip was filmed on this flight, not just near it.
-    private static func isFlown(_ track: [Fix]) -> Bool {
-        let longest = runs(track).map { $0.upperBound - $0.lowerBound }.max() ?? 0
-        return longest >= 30 || longest >= 5 && track.count(where: { $0.along != nil }) * 2 >= track.count
+    private static func isFlown(_ flight: Int, _ track: [Fix], on course: Course) -> Bool {
+        let longest = runs(track).map { $0.upperBound - $0.lowerBound }.max() ?? 0, nodes = course.flights[flight]
+        // A flight past one wall can be shorter than that.
+        let enough = min(30, (course.nodes[nodes.upperBound - 1].along - course.nodes[nodes.lowerBound].along) * 0.75)
+        return longest >= max(enough, 5) || longest >= 5 && track.count(where: { $0.along != nil }) * 2 >= track.count
     }
 
     private static func length(_ track: [Fix]) -> Double { length(runs(track)) }
@@ -392,7 +394,7 @@ public struct Footage: Sendable {
         while !runs.isEmpty {
             let run = runs.removeFirst(), start = photos[run[0]].taken
             let seen = run.map { Fix(at: photos[$0].taken.timeIntervalSince(start), along: nil, point: course.frame.point(photos[$0].place), up: photos[$0].up, tilt: photos[$0].tilt) }
-            guard let (flight, trace) = flight(of: seen, on: course, among: course.flights.indices, after: flown, where: { $0.count { $0.along != nil } >= min(3, course.legs.map(\.photos).max() ?? 3) }) else { continue }
+            guard let (flight, trace) = flight(of: seen, on: course, among: course.flights.indices, after: flown, where: { $1.count { $0.along != nil } >= min(3, course.legs.map(\.photos).max() ?? 3) }) else { continue }
             let placed = trace.indices.compactMap { index in trace[index].along.map { (photo: run[index], along: $0) } }
             found.append((flight, placed))
             flown.insert(flight)

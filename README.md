@@ -233,6 +233,7 @@ the place is rounded to within 15 cm. The table has all of it.
 - **Adding LiDAR or footage of the site can lower rings that were already flown**, because the ground is known better. `Planner.flown` also
   gives the rings as they were before that, and the footage goes with whichever shows more of it. Close-ups nobody has flown yet aren't
   reported as missing.
+- **A clip is from this flight once it follows 30 m of the route in a row**, or three quarters of a flight shorter than 40 m.
 - **A clip's positions are in its `djmd` track**, a Protocol Buffers message for every frame. DJI doesn't document it. A number
   that is zero is left out, so a missing tilt is a level camera and not an unknown one.
 - **`djmd` heights above sea level can be tens of metres out.** Frames use the height above take-off, on the ground height there.
