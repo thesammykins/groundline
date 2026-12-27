@@ -12,6 +12,18 @@ public struct FlightCheck: Sendable {
     /// Any of these stops the flight from being written.
     public private(set) var blocking: [FlightIssue] = []
 
+    /// Where a leg comes closer to something than it should, at its worst.
+    struct TooClose: Sendable {
+        let away, height, limit: Double
+        let isBuilding: Bool
+        /// The waypoint the leg starts at.
+        let waypoint: Int
+        /// Where, and how high above take-off it would be clear.
+        let place: Coordinate
+        let needed: Double
+    }
+    private(set) var tooClose: [TooClose] = []
+
     /// Height to set for Return to Home in DJI Fly. It clears the ground on the straight line
     /// home from everywhere on the route.
     public private(set) var returnHeight = 0.0
@@ -37,7 +49,7 @@ public struct FlightCheck: Sendable {
         }
         let ceiling = limits.ceiling - elevation.source.margin
         var highest: (Double, Int)?, missing: Int?
-        var lowest: (height: Double, limit: Double, at: Int)?, closest: (near: Obstacles.Near, at: Int)?
+        var lowest: (height: Double, limit: Double, at: Int)?, closest: (near: Obstacles.Near, point: Point, up: Double)?
 
         func record(_ aboveGround: Double, _ index: Int, limit: Double) {
             if aboveGround > highestAboveGround { highestAboveGround = aboveGround; highest = (aboveGround, index) }
@@ -45,8 +57,8 @@ public struct FlightCheck: Sendable {
             if aboveGround - limit < lowest.map({ $0.height - $0.limit }) ?? .infinity { lowest = (aboveGround, limit, index) }
         }
 
-        func pass(_ point: Point, up: Double, _ index: Int) {
-            if let near = obstacles?.nearest(to: point, up: up), near.short > closest?.near.short ?? 0 { closest = (near, index) }
+        func pass(_ point: Point, up: Double) {
+            if let near = obstacles?.nearest(to: point, up: up), near.short > closest?.near.short ?? 0 { closest = (near, point, up) }
         }
         let route: [SIMD3<Double>] = obstacles == nil ? [] : waypoints.map { let p = frame.point($0.place); return SIMD3(p.x, p.y, $0.height) }
 
@@ -70,7 +82,7 @@ public struct FlightCheck: Sendable {
             for step in 0...steps {
                 let t = Double(step) / Double(steps)
                 let point = here + (there - here) * t, up = waypoint.height + (next.height - waypoint.height) * t
-                pass(point, up: up, index)
+                pass(point, up: up)
                 guard let ground = elevation.ground(at: frame.coordinate(point)) else {
                     missing = missing ?? index
                     continue
@@ -78,7 +90,12 @@ public struct FlightCheck: Sendable {
                 record(up + home - ground, index, limit: limit)
             }
             // It has to be clear on the curve the drone flies as well as on the straight line.
-            if !route.isEmpty { for p in FlownCurve.points(route, from: index, every: 0.5) { pass(Point(p.x, p.y), up: p.z, index) } }
+            if !route.isEmpty { for p in FlownCurve.points(route, from: index, every: 0.5) { pass(Point(p.x, p.y), up: p.z) } }
+            if let (near, point, up) = closest, near.short > 0.1 {
+                tooClose.append(TooClose(away: near.away, height: near.height, limit: near.limit, isBuilding: near.isBuilding, waypoint: index,
+                                         place: frame.coordinate(point), needed: up + near.lift))
+            }
+            closest = nil
             distance += hypot(length, next.height - waypoint.height)
             seconds += Self.seconds(from: waypoint, to: next, over: length)
         }
@@ -114,8 +131,8 @@ public struct FlightCheck: Sendable {
         if let lowest, lowest.height < lowest.limit - 0.05 {
             blocking.append(.belowClearance(lowest.height, limit: lowest.limit, waypoint: lowest.at))
         }
-        if let (near, at) = closest, near.short > 0.1 {
-            blocking.append(.tooClose(near.away, to: near.height, limit: near.limit, waypoint: at))
+        if let worst = tooClose.max(by: { $0.limit - $0.away < $1.limit - $1.away }) {
+            blocking.append(.tooClose(worst.away, to: worst.height, limit: worst.limit, waypoint: worst.waypoint))
         }
         if let (at, low) = waypoints.enumerated().min(by: { $0.element.height < $1.element.height }), low.height < 2 {
             blocking.append(.belowTakeOff(low.height, waypoint: at))

@@ -136,6 +136,7 @@ extension Fix {
         case .towerHeight: "Lower the Top"
         case .stayUnder(let limit, _, _): "Stay Under \(metres(limit))"
         case .clearance(let clearance, _, _): "Lower Clearance to \(metres(clearance))"
+        case .clear: "Clear It"
         case .keepOut(.park): "Keep Out of the Park"
         case .keepOut(.restricted): "Keep Out of the Area"
         case .keepOut: "Keep Out of the Zone"
@@ -147,7 +148,7 @@ extension Fix {
         switch kind {
         case .stayUnder(let limit, let minutes, let batteries): "Under \(metres(limit)), it takes \(duration(minutes)) and \(count(batteries, "battery", "batteries"))."
         case .clearance(let clearance, let minutes, let batteries): "With \(metres(clearance)), it takes \(duration(minutes)) and \(count(batteries, "battery", "batteries"))."
-        case .takeOff, .towerHeight, .keepOut: nil
+        case .takeOff, .towerHeight, .clear, .keepOut: nil
         }
     }
 }

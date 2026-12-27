@@ -11,6 +11,8 @@ public struct Fix: Sendable, Equatable {
         case stayUnder(Double, minutes: Double, batteries: Int)
         /// Fly lower than the clearance allowed, with this much instead.
         case clearance(Double, minutes: Double, batteries: Int)
+        /// Raise points moved by hand, or add some between them, until the way past them is clear.
+        case clear
         /// Cut the area back to outside a zone.
         case keepOut(Zone.Kind)
     }
@@ -36,6 +38,9 @@ extension Planner {
         if mission.closeUpProblem != nil || blocking.contains(where: \.isTakeOffCovered) {
             return [openTakeOff(for: plan, mission, over: elevation, avoiding: zones)].compactMap(\.self)
         }
+        if !blocking.isEmpty, blocking.allSatisfy(\.isTooClose) {
+            return [cleared(plan, mission, over: elevation, avoiding: zones)].compactMap(\.self)
+        }
         if !blocking.isEmpty, blocking.allSatisfy(\.isBelowTakeOff) {
             return [betterTakeOff(for: plan, mission, over: elevation, avoiding: zones)].compactMap(\.self)
         }
@@ -53,6 +58,22 @@ extension Planner {
             return [tallestTower(tower, in: plan, over: elevation, avoiding: zones)].compactMap(\.self)
         }
         return []
+    }
+
+    private static func cleared(_ plan: FlightPlan, _ mission: Mission, over elevation: ElevationGrid, avoiding zones: ZoneMap?) -> Fix? {
+        guard case .orbit(var orbit) = plan.route, var wanted = orbit.closeUps, !wanted.edits.isEmpty, let site = elevation.site else { return nil }
+        var plan = plan, mission = mission
+        // Clearing one place bends the way past the next, so this takes them one at a time.
+        for _ in 0..<40 {
+            guard !Task.isCancelled, let route = mission.closeUps, let tight = route.tight.first else { return nil }
+            wanted.clear(tight, in: route, over: site)
+            orbit.closeUps = wanted
+            plan.route = .orbit(orbit)
+            guard let next = try? Planner.mission(for: plan, over: elevation, avoiding: zones) else { return nil }
+            if next.isReady { return Fix(kind: .clear, plan: plan) }
+            mission = next
+        }
+        return nil
     }
 
     private static func tallestTower(_ tower: Tower, in plan: FlightPlan, over elevation: ElevationGrid, avoiding zones: ZoneMap?) -> Fix? {
@@ -306,6 +327,7 @@ extension Planner {
 
 private extension FlightIssue {
     var isBelowTakeOff: Bool { if case .belowTakeOff = self { true } else { false } }
+    var isTooClose: Bool { if case .tooClose = self { true } else { false } }
     var isTakeOffCovered: Bool { if case .takeOffCovered = self { true } else { false } }
     var isAboveCeiling: Bool { if case .aboveCeiling = self { true } else { false } }
     var isInZone: Bool { if case .inZone = self { true } else { false } }

@@ -180,7 +180,7 @@ extension SiteModel {
         return (0..<side).contains(column) && (0..<side).contains(row) ? row * side + column : nil
     }
 
-    func ground(at p: Point) -> Double? { cell(at: p).map { Double(ground[$0]) } }
+    public func ground(at p: Point) -> Double? { cell(at: p).map { Double(ground[$0]) } }
 
     /// Whether the survey saw anything within 3 m of a place, even bare ground.
     func isKnown(at p: Point) -> Bool { cell(at: p).flatMap(height(of:)) != nil }

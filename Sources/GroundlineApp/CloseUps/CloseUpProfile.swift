@@ -1,7 +1,7 @@
 import FlightCore
 import SwiftUI
 
-/// How high the drone flies the whole way round, over what the survey saw below it. Pull the line up or down to set a height by hand.
+/// How high the drone flies the whole way round, over what the survey saw below it. Pull a point up or down to set its height.
 struct CloseUpProfile: View {
     let model: CloseUpModel
     let site: SiteModel
@@ -10,8 +10,8 @@ struct CloseUpProfile: View {
     @FocusState private var isFocused: Bool
 
     private struct Drag {
-        /// What is being pulled, or nil while the playhead follows the pointer.
-        let node: CloseUpModel.Node?
+        /// Whether a point is being pulled, or the playhead follows the pointer.
+        let isPoint: Bool
         /// Held, because the scale fits itself to the heights.
         let top: Double
         var moved = false
@@ -29,45 +29,38 @@ struct CloseUpProfile: View {
                     let along = value.location.x / space.size.width * length
                     if drag == nil {
                         isFocused = true
-                        let start = value.startLocation, node = model.node(at: start.x / space.size.width * length)
-                        let isClose = node.map { abs(y($0.spot.aboveGround, top, space.size) - start.y) < 11 } ?? false
-                        drag = Drag(node: isClose ? node : nil, top: top)
-                        model.seek(isClose ? node!.along : along)
+                        let start = value.startLocation, node = nearest(start.x / space.size.width * length, nodes)
+                        let isClose = node.map { abs(y(nodes[$0].spot.aboveGround, top, space.size) - start.y) < 11 } ?? false
+                        drag = Drag(isPoint: isClose, top: top)
+                        if isClose { model.choose(node) } else { model.seek(along) }
                     }
-                    guard let node = drag?.node else { return model.seek(along) }
+                    guard drag?.isPoint == true else { return model.seek(along) }
                     guard abs(value.translation.height) > 2 || drag?.moved == true else { return }
                     drag?.moved = true
-                    model.setHeight(height(value.location.y, top, space.size), at: node)
+                    if model.take(), let start = model.held?.start { model.raise(to: start.height - value.translation.height / (space.size.height - Self.head) * top) }
                 }.onEnded { _ in
-                    if drag?.moved == true { model.editor.commit() }
+                    model.letGo()
                     drag = nil
                 })
                 .onContinuousHover { phase in
                     guard case .active(let point) = phase, let node = model.node(at: point.x / space.size.width * length) else { return isOnLine = false }
                     isOnLine = abs(y(node.spot.aboveGround, top, space.size) - point.y) < 11
                 }
-                .pointerStyle(drag?.node != nil || drag == nil && isOnLine ? .rowResize : .default)
+                .pointerStyle(drag?.isPoint == true || drag == nil && isOnLine ? .rowResize : .default)
         }
         .focusable()
         .focusEffectDisabled()
         .focused($isFocused)
         .onMoveCommand { direction in
-            guard let node = model.node(at: model.at) else { return }
             switch direction {
             case .left, .right:
-                let index = (nodes.firstIndex { $0.along == node.along } ?? 0) + (direction == .left ? -1 : 1)
-                if nodes.indices.contains(index) { model.seek(nodes[index].along) }
-            case .up, .down:
-                model.setHeight(node.spot.aboveGround.rounded() + (direction == .up ? 1 : -1), at: node)
-                model.editor.commit()
+                if model.chosen == nil { model.choose(nearest(model.at, nodes)) } else { model.chooseNext(direction == .left ? -1 : 1) }
+            case .up, .down: model.nudge(Point(0, 0), up: direction == .up ? 0.5 : -0.5)
             @unknown default: break
             }
         }
-        .onDeleteCommand {
-            guard let node = model.node(at: model.at), node.spot.isSet else { return }
-            model.setHeight(nil, at: node)
-            model.editor.commit()
-        }
+        .onDeleteCommand { model.remove() }
+        .onExitCommand { model.choose(nil) }
         .accessibilityRepresentation {
             Slider(value: Binding(get: { model.at }, set: { model.seek($0) }), in: 0...length) { Text("Place in the close-ups") }
         }
@@ -75,7 +68,7 @@ struct CloseUpProfile: View {
 
     private static func top(of nodes: [CloseUpModel.Node]) -> Double { max(nodes.map(\.spot.aboveGround).max() ?? 0, 10) * 1.2 }
     private func y(_ height: Double, _ top: Double, _ size: CGSize) -> Double { size.height - height / top * (size.height - Self.head) }
-    private func height(_ y: Double, _ top: Double, _ size: CGSize) -> Double { (size.height - y) / (size.height - Self.head) * top }
+    private func nearest(_ along: Double, _ nodes: [CloseUpModel.Node]) -> Int? { nodes.indices.min { abs(nodes[$0].along - along) < abs(nodes[$1].along - along) } }
 
     private func draw(_ nodes: [CloseUpModel.Node], _ length: Double, _ top: Double, _ size: CGSize, in context: GraphicsContext) {
         func x(_ along: Double) -> Double { along / length * size.width }
@@ -94,18 +87,29 @@ struct CloseUpProfile: View {
             context.fill(area { max((site.height(at: $0.spot.point) ?? $0.spot.ground) - $0.spot.ground, 0) }, with: .color(.primary.opacity(0.18)))
             let line = Path { $0.addLines(points.map { CGPoint(x: $1, y: y($0.spot.aboveGround, top, size)) }) }
             context.stroke(line, with: .color(.accentColor), lineWidth: 1.5)
-            for (node, x) in points where node.spot.isSet {
-                let dot = Path(ellipseIn: CGRect(x: x - 4, y: y(node.spot.aboveGround, top, size) - 4, width: 8, height: 8))
-                context.fill(dot, with: .color(Color(nsColor: .windowBackgroundColor)))
-                context.stroke(dot, with: .color(.accentColor), lineWidth: 1.75)
+            // Where it is too close to something.
+            for near in model.route?.tight ?? [] {
+                guard let from = near.from, let to = near.to, nodes.indices.contains(to), nodes[from].pass == index, nodes[to].pass == index else { continue }
+                let ends = [nodes[from], nodes[to]].map { CGPoint(x: x($0.along), y: y($0.spot.aboveGround, top, size)) }
+                context.stroke(Path { $0.addLines(ends) }, with: .color(.orange), style: StrokeStyle(lineWidth: 3.5, lineCap: .round))
+            }
+            for (node, x) in points where node.spot.isChanged {
+                let dot = Path(ellipseIn: CGRect(x: x - 3, y: y(node.spot.aboveGround, top, size) - 3, width: 6, height: 6))
+                context.fill(dot, with: .color(.accentColor))
             }
             context.draw(Text(pass.kind == .roof ? "Roof edges" : "Walls").font(.system(size: 11)).foregroundStyle(.secondary), at: CGPoint(x: x(first.along), y: 6), anchor: .leading)
         }
-        guard let node = model.node(at: model.at) else { return }
+        if let chosen = model.chosen, nodes.indices.contains(chosen) {
+            let node = nodes[chosen], ground = node.spot.ground, height = model.held.map { $0.spot == chosen ? $0.height - ground : node.spot.aboveGround } ?? node.spot.aboveGround
+            let place = CGPoint(x: min(max(x(node.along), 6), size.width - 6), y: y(height, top, size)), dot = Path(ellipseIn: CGRect(x: place.x - 5.5, y: place.y - 5.5, width: 11, height: 11))
+            context.fill(dot, with: .color(Color(nsColor: .windowBackgroundColor)))
+            context.stroke(dot, with: .color(.accentColor), lineWidth: 2.5)
+            guard drag?.isPoint == true else { return }
+            let label = context.resolve(Text(tenths(height)).font(.system(size: 11)).monospacedDigit()), isLate = place.x > size.width - 56
+            context.draw(label, at: CGPoint(x: place.x + (isLate ? -12 : 12), y: max(place.y - 10, 8)), anchor: isLate ? .trailing : .leading)
+            return
+        }
         let at = min(max(x(model.at), 1), size.width - 1)
         context.fill(Path(CGRect(x: at - 0.75, y: Self.head - 4, width: 1.5, height: size.height - Self.head + 4)), with: .color(.primary))
-        guard drag?.node != nil else { return }
-        let label = context.resolve(Text(metres(node.spot.aboveGround)).font(.system(size: 11)).monospacedDigit()), isLate = at > size.width - 44
-        context.draw(label, at: CGPoint(x: at + (isLate ? -8 : 8), y: max(y(node.spot.aboveGround, top, size) - 10, 8)), anchor: isLate ? .trailing : .leading)
     }
 }

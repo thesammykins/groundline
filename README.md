@@ -111,12 +111,22 @@ Object Capture. That took 3 minutes on an M-series Mac for 187 images, and it ca
 2. Upload it to [ELVIS](https://elevation.fsdf.org.au), tick the newest Point Clouds, and wait for its email. Files can be several GB.
 3. Press Add LiDAR File and choose the ZIP as it came. Groundline keeps only what is around the plan, and saves it with the plan.
 
-Heights can be changed three ways: Fly Higher lifts all of it, the line under the picture can be pulled up or down at any place, and
-clicking a wall leaves it out. Nothing goes lower than what stands there allows.
+Every point can be changed, in 3D or from above. Drag one to move it, pull its arrow for height, or type how far east and north it goes and
+how high it is. Click the line between two points to add one, which only goes that way and takes no photo. Dragging stops at the
+distances below. When the way between two points comes too close to something, it turns orange and Clear It raises a point or adds one.
+Fly Higher lifts all of it, and clicking a wall leaves it out.
+
+| Key | With a point chosen |
+| --- | --- |
+| Arrows | Moves it 0.5 m, or 0.1 m with Option |
+| Shift and up or down | Changes its height |
+| `[` and `]` | Chooses the one before or after |
+| Delete | Takes it out |
 
 **Nobody has flown this close with Groundline yet.** Every planned flight has been held against the raw LiDAR points around one real
 house and one made-up one, along the curves the drone flies as well as straight lines. None planned from LiDAR came more than 5 cm closer
-than the distances below, and none planned from footage came within 4.4 m of anything. Fly the first one with a thumb on the sticks.
+than the distances below, and none planned from footage came within 4.4 m of anything. Of 710 flights from plans with points moved, raised,
+added and deleted at random, none came closer either. Fly the first one with a thumb on the sticks.
 
 - **How far a close-up keeps from things depends on the drone** (`Aircraft.clearance`), and it stays about 5 m above bare ground. It climbs
   over a tree or shed in the way. How Close starts at least 0.6 m further out than that, because roofs stick out past walls.
@@ -144,6 +154,17 @@ than the distances below, and none planned from footage came within 4.4 m of any
   the middle, where close-ups don't go. A 5 m bush against a wall came out 3 m tall. The 6 m is for that as well.
 - **A model needs 85% of its images to match each other**, and to put the cameras where GPS did, usually within 1.5 m. Otherwise the app
   asks for LiDAR.
+- **A `PointEdit` remembers where the plan had the point**, or which two planned points a new one came between. How Close moves every
+  point, and each change then goes with the nearest. Only the changed point moves, never the ones beside it.
+- **A plan goes right over a tree, and a point set by hand can pass beside it** (`byHand` in `SiteModel.lowest`). Both keep the same distance.
+- **The overhead photo is there to see by. The drone goes by the LiDAR.** Lining the photo up never moves a point.
+- **Apple's photo and LiDAR don't quite agree.** At one real house the photo was 0.3 m too far west and 0.4 m too far south. The app slides
+  the edges in the photo over the edges of each roof (`SiteModel.shift`), which there came within 0.1 m of the same sum done from the raw
+  points. It needs three roofs that agree. Without them, as with most footage, the photo stays put until the pilot lines it up.
+- **The far side of a shadow is often a stronger edge than the roof.** Matched on strength alone, the photo went 2 m off on a drawn street.
+  So strong and weak edges count nearly the same, and which way they run counts too.
+- **Apple's photo never comes finer than about 25 cm a point.** Ask for a smaller area and it sends a bigger one without saying so.
+  `MissionPicture.satellite` gives back the area it really shows.
 - **`SiteModel` is the highest thing over every half metre**, and the ground under it. Its heights are only ever used as differences from
   the ground at take-off, the same as `ElevationGrid`.
 - **With either, the rings use its ground too**, and climb over trees in their way. It has to reach take-off and everywhere the plan goes.

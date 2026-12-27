@@ -23,6 +23,17 @@ final class CloseUpModel {
         case making(Double)
     }
 
+    /// A point on its way somewhere else. Always worked out from how everything was before, because the route only catches up a moment later.
+    struct Hold {
+        let spot: Int
+        fileprivate let before: CloseUps, route: CloseUpRoute
+        let start: (point: Point, height: Double)
+        /// The height is above the survey's own zero.
+        fileprivate(set) var point: Point
+        fileprivate(set) var height: Double
+        fileprivate var isLetGo = false
+    }
+
     let editor: PlanEditor
     private(set) var step: Step?
     private(set) var problem: String?
@@ -31,8 +42,17 @@ final class CloseUpModel {
     /// Metres along the close-ups.
     var at = 0.0
 
-    /// Where the playhead was left, because the line starts somewhere else when a wall is left out.
-    @ObservationIgnored private var mark: (kind: CloseUpPass.Kind, place: Coordinate)?
+    /// The point being changed, counted along all the passes.
+    private(set) var chosen: Int?
+    /// A change to it under way.
+    private(set) var held: Hold?
+    /// The site from above, and how far its roofs say to move that. Nil without a connection, and when too few roofs match.
+    private(set) var photo: OverheadPhoto?
+    private(set) var matched: SIMD2<Double>?
+
+    /// Where the playhead was left, because the line starts somewhere else when a wall is left out, and how many points there were.
+    @ObservationIgnored private var mark: (kind: CloseUpPass.Kind, place: Coordinate, count: Int)?
+    @ObservationIgnored private var nudging: Task<Void, Never>?
     @ObservationIgnored private var work: Task<Void, Never>?
     /// Which of them it is, because one that was cancelled can still have something to say.
     @ObservationIgnored private var turn = 0
@@ -87,24 +107,33 @@ final class CloseUpModel {
     }
 
     private func remember() {
+        let nodes = nodes
         guard let route, let node = node(at: at) else { return }
-        mark = (route.passes[node.pass].kind, route.frame.coordinate(node.spot.point))
+        mark = (route.passes[node.pass].kind, route.frame.coordinate(node.spot.point), nodes.count)
     }
 
     /// Puts the playhead back at its place on the building after the line has changed.
     func keepPlace() {
-        guard !isPlaying, let route, let mark else { return }
-        let place = route.frame.point(mark.place), all = nodes, same = all.filter { route.passes[$0.pass].kind == mark.kind }
-        at = (same.isEmpty ? all : same).min { $0.spot.point.distance(to: place) < $1.spot.point.distance(to: place) }?.along ?? 0
+        guard let route else { return chosen = nil }
+        guard !isPlaying, let mark else { return }
+        let all = nodes
+        // The same point, wherever it has gone.
+        if let chosen, mark.count == all.count { return at = all[chosen].along }
+        let place = route.frame.point(mark.place), same = all.indices.filter { route.passes[all[$0].pass].kind == mark.kind }
+        let nearest = (same.isEmpty ? Array(all.indices) : same).min { all[$0].spot.point.distance(to: place) < all[$1].spot.point.distance(to: place) }
+        at = nearest.map { all[$0].along } ?? 0
+        if chosen != nil { chosen = nearest }
+        self.mark?.count = all.count
     }
 
     func seek(_ along: Double) {
-        stop()
+        choose(nil)
         at = min(max(along, 0), nodes.last?.along ?? 0)
         remember()
     }
 
     func play() {
+        choose(nil)
         guard let length = nodes.last?.along, length > 0 else { return }
         isPlaying = true
         let start = at > length * 0.99 ? 0 : at, began = ContinuousClock.now
@@ -132,22 +161,146 @@ final class CloseUpModel {
         editor.changeCloseUps(edit)
     }
 
-    /// Heights a photo can be moved to, in metres above the ground.
-    func heights(at node: Node) -> ClosedRange<Double> {
-        let low = node.spot.lowestAboveGround.rounded(.up)
-        return low...max(low + 15, 40)
-    }
-
-    func setHeight(_ metres: Double?, at node: Node) {
-        guard let route else { return }
-        let metres = metres.map { min(max($0.rounded(), heights(at: node).lowerBound), heights(at: node).upperBound) }
-        change { $0.setHeight(metres, at: node.index, of: node.pass, in: route) }
-    }
-
     func toggle(wall: Int) {
         guard let route else { return }
         change { $0.toggle(wall: wall, in: route) }
         editor.commit()
+    }
+
+    // MARK: One point
+
+    func choose(_ spot: Int?) {
+        letGo()
+        stop()
+        chosen = spot
+        guard let spot else { return }
+        at = nodes[spot].along
+        remember()
+    }
+
+    /// The next one along, or the one before, all the way round.
+    func chooseNext(_ step: Int) {
+        let count = nodes.count
+        if count > 0 { choose(((chosen ?? (step > 0 ? -1 : 0)) + step + count) % count) }
+    }
+
+    /// Where a point is, or is being moved to. The height is above the survey's own zero.
+    func place(of spot: Int) -> (point: Point, height: Double)? {
+        if let held, held.spot == spot { return (held.point, held.height) }
+        guard let spots = route?.spots, spots.indices.contains(spot) else { return nil }
+        return (spots[spot].point, spots[spot].height)
+    }
+
+    /// Gets hold of the chosen point. False while the route is still catching up with the last change.
+    func take() -> Bool {
+        guard let chosen else { return false }
+        if let held, held.spot == chosen, !held.isLetGo { return true }
+        guard editor.isSettled, let route, let closeUps = editor.closeUps, let place = place(of: chosen) else { return false }
+        stop()
+        held = Hold(spot: chosen, before: closeUps, route: route, start: place, point: place.point, height: place.height)
+        return true
+    }
+
+    /// Moves what is held to a place, or as near as whatever stands there lets it.
+    func move(to point: Point) {
+        guard let site, let clearance, var new = held else { return }
+        new.point = site.stop(at: point, from: new.point, height: new.height, beside: new.route.building, keeping: clearance)
+        put(new, over: site)
+    }
+
+    func raise(to height: Double) {
+        guard let site, let clearance, let plan = editor.plan, var new = held, let ground = site.ground(at: new.point) else { return }
+        let lowest = site.lowest(at: new.point, beside: new.route.building, keeping: clearance, byHand: true)
+        new.height = max(min(height, ground + plan.limits.ceiling), lowest)
+        put(new, over: site)
+    }
+
+    private func put(_ new: Hold, over site: SiteModel) {
+        held = new
+        var closeUps = new.before
+        closeUps.move(new.spot, to: new.point, height: new.height, in: new.route, over: site)
+        editor.changeCloseUps { $0 = closeUps }
+    }
+
+    /// Ends a change, which makes one step to undo of it.
+    func letGo() {
+        nudging?.cancel()
+        guard let held, !held.isLetGo else { return }
+        self.held?.isLetGo = true
+        editor.commit()
+        Task {
+            // Until then the route still has it where it was.
+            await editor.settle()
+            if self.held?.isLetGo == true { self.held = nil }
+        }
+    }
+
+    /// A step at a time with the keyboard. The steps until a pause are one change.
+    func nudge(_ way: Point, up metres: Double) {
+        guard take(), let held else { return }
+        if way.length > 0 { move(to: held.point + way) }
+        if metres != 0 { raise(to: held.height + metres) }
+        nudging?.cancel()
+        nudging = Task {
+            try? await Task.sleep(for: .milliseconds(500))
+            if !Task.isCancelled { letGo() }
+        }
+    }
+
+    func setPhoto(_ takesPhoto: Bool) { edit { closeUps, spot, route, _ in closeUps.setPhoto(takesPhoto, at: spot, in: route) } }
+    func putBack() { edit { closeUps, spot, route, _ in closeUps.putBack(spot, in: route) } }
+
+    func remove() {
+        guard let chosen, let route, route.canRemove(chosen) else { return }
+        edit(choosing: { min(chosen, $0 - 1) }) { closeUps, spot, route, _ in closeUps.remove(spot, in: route) }
+    }
+
+    /// Puts a new point on the way from one to the next.
+    func add(after spot: Int, at point: Point, height: Double) {
+        choose(spot)
+        edit(choosing: { _ in spot + 1 }) { closeUps, spot, route, site in closeUps.add(after: spot, at: point, height: height, in: route, over: site) }
+    }
+
+    /// Changes the chosen point once the route has caught up, and then chooses another when there are more or fewer.
+    private func edit(choosing next: ((Int) -> Int)? = nil, _ change: @escaping (inout CloseUps, Int, CloseUpRoute, SiteModel) -> Void) {
+        letGo()
+        stop()
+        Task {
+            await editor.settle()
+            guard let chosen, let route, let site else { return }
+            editor.changeCloseUps { change(&$0, chosen, route, site) }
+            editor.commit()
+            await editor.settle()
+            if let next, !nodes.isEmpty { choose(next(nodes.count)) } else { keepPlace() }
+        }
+    }
+
+    /// Where the way is too close to something, the nearest to the chosen point first.
+    var tight: CloseUpRoute.Tight? {
+        guard let tight = route?.tight else { return nil }
+        guard let chosen else { return tight.first }
+        return tight.min { abs(($0.from ?? $0.to ?? 0) - chosen) < abs(($1.from ?? $1.to ?? 0) - chosen) }
+    }
+
+    // MARK: Photo
+
+    /// How far the photo is moved, in metres east and north.
+    var shift: SIMD2<Double> { editor.closeUps?.photoShift ?? matched ?? .zero }
+
+    /// Gets the photo and works out how far out it is.
+    func loadPhoto() async {
+        (photo, matched) = (nil, nil)
+        guard let site else { return }
+        guard let new = await OverheadPhoto.take(of: site.origin, within: site.reach), !Task.isCancelled else { return }
+        let picture = new.picture(in: LocalFrame(origin: site.origin))
+        let search = Task.detached(priority: .userInitiated) { picture.flatMap { site.shift(of: $0) } }
+        let found = await withTaskCancellationHandler { await search.value } onCancel: { search.cancel() }
+        if !Task.isCancelled { (matched, photo) = (found, new) }
+    }
+
+    /// Nil lines it up by its roofs again. Changes show at once, and `editor.commit` makes a step to undo of them.
+    func movePhoto(to shift: SIMD2<Double>?) {
+        editor.changeCloseUps { $0.photoShift = shift.map { SIMD2(min(max($0.x, -15), 15), min(max($0.y, -15), 15)) } }
     }
 
     // MARK: LiDAR
@@ -249,7 +402,7 @@ final class CloseUpModel {
 
     /// Back to the plan. Making a model takes minutes, so that goes on.
     func leave() {
-        stop()
+        choose(nil)
         problem = nil
         if case .making = step {} else { cancel() }
     }

@@ -1,3 +1,5 @@
+import FlightCore
+import simd
 import SwiftUI
 
 /// Metres east and north of somewhere, and above sea level.
@@ -18,14 +20,23 @@ infix operator ×: MultiplicationPrecedence
 struct Eye {
     let place: Spot
     private let ahead, right, up: Spot
-    /// Points for each metre, a metre away.
+    /// Points for each metre, a metre away. In a parallel view, however far away.
     private let zoom: Double
     private let size: CGSize
+    private let isParallel: Bool
 
     /// `turn` is a bearing and `dip` is down from level, both in degrees.
     init(at place: Spot, turn: Double, dip: Double, zoom: Double, in size: CGSize) {
         (ahead, right, up) = Self.ways(turn: turn, dip: dip)
-        (self.place, self.zoom, self.size) = (place, zoom, size)
+        (self.place, self.zoom, self.size, isParallel) = (place, zoom, size, false)
+    }
+
+    private static let far = 100_000.0
+
+    /// From so far away that a metre is as long everywhere, so whatever is drawn over a place stays on it. `scale` is points for each metre.
+    init(over middle: Spot, scale: Double, turn: Double, dip: Double, in size: CGSize) {
+        (ahead, right, up) = Self.ways(turn: turn, dip: dip)
+        (place, zoom, self.size, isParallel) = (middle - ahead * Self.far, scale, size, true)
     }
 
     /// Far enough back to have everything `wide` out from a place, and `half` up and down from it, in view whichever way it is turned.
@@ -45,16 +56,37 @@ struct Eye {
 
     func depth(_ spot: Spot) -> Double { (spot - place) • ahead }
 
+    /// The way back to the eye.
+    var back: Spot { ahead * -1 }
+
+    /// A parallel view for the graphics chip, for places counted from `origin`. It takes in 500 m in front of the middle and behind it.
+    func matrix(from origin: Spot) -> simd_float4x4 {
+        let away = origin - place, wide = 2 * zoom / size.width, tall = 2 * zoom / size.height, deep = 1.0 / 1_000
+        func row(_ way: Spot, _ scale: Double, _ last: Double) -> SIMD4<Float> { SIMD4(Float(way.x * scale), Float(way.y * scale), Float(way.z * scale), Float(last)) }
+        return simd_float4x4(rows: [row(right, wide, (away • right) * wide), row(up, tall, (away • up) * tall),
+                                    row(ahead, deep, (away • ahead - Self.far) * deep + 0.5), SIMD4(0, 0, 0, 1)])
+    }
+
     /// False for anything well outside the view, give or take a couple of metres.
     func mightShow(_ spot: Spot) -> Bool {
-        let away = spot - place, depth = away • ahead + 2
-        return depth > 0 && abs(away • right) - 2 < depth * size.width / 2 / zoom && abs(away • up) - 14 < depth * size.height / 2 / zoom
+        let away = spot - place, depth = away • ahead + 2, reach = isParallel ? 1 : depth
+        return depth > 0 && abs(away • right) - 2 < reach * size.width / 2 / zoom && abs(away • up) - 14 < reach * size.height / 2 / zoom
     }
 
     func flat(_ spot: Spot) -> CGPoint? {
-        let away = spot - place, depth = away • ahead
-        return depth > 0.5 ? CGPoint(x: size.width / 2 + zoom * (away • right) / depth, y: size.height / 2 - zoom * (away • up) / depth) : nil
+        let away = spot - place, depth = away • ahead, scale = isParallel ? zoom : zoom / depth
+        return depth > 0.5 ? CGPoint(x: size.width / 2 + scale * (away • right), y: size.height / 2 - scale * (away • up)) : nil
     }
+
+    /// In a parallel view, how far over the ground something goes when it is dragged this far.
+    func slide(_ way: CGSize) -> Point {
+        // Nearly side on, a small drag would send it a long way.
+        let across = way.width / zoom, ahead = -way.height / zoom / max(-self.ahead.z, 0.2)
+        return Point(right.x * across - right.y * ahead, right.y * across + right.x * ahead)
+    }
+
+    /// And how much higher it goes.
+    func rise(_ way: CGSize) -> Double { -way.height / zoom / max(up.z, 0.2) }
 
     func path(_ spots: [Spot], isClosed: Bool = false) -> Path {
         Path { path in

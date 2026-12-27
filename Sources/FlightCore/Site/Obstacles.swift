@@ -38,6 +38,7 @@ struct Obstacles: Sendable {
         var away: Double
         /// How tall it is, and how far the drone should keep from it.
         let height, limit: Double
+        let isBuilding: Bool
         /// How much higher the drone would have to be.
         let lift: Double
 
@@ -50,7 +51,7 @@ struct Obstacles: Sendable {
         site.near(p + shift, clearance.furthest) { cell, across in
             guard site.isTall(cell), let top = site.height(of: cell) else { return }
             let limit = site.limit(cell, clearance), over = up + home - top
-            let near = Near(away: hypot(across, max(over, 0)), height: top - Double(site.ground[cell]), limit: limit,
+            let near = Near(away: hypot(across, max(over, 0)), height: top - Double(site.ground[cell]), limit: limit, isBuilding: site.isBuilding[cell],
                             lift: max(limit * limit - across * across, 0).squareRoot() - over)
             if near.short > worst?.short ?? 0 { worst = near }
         }

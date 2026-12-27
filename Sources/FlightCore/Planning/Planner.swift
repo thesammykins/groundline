@@ -25,7 +25,13 @@ public enum Planner {
             if var wanted = orbit.closeUps {
                 if let site = elevation.site { wanted.distance = max(wanted.distance, CloseUps.distances(aircraft, beside: site).lowerBound) }
                 do throws(PlanError) {
-                    let route = try orbit.closeUpRoute(wanted, from: plan.takeOff, over: elevation, aircraft: aircraft, camera: camera)
+                    var route = try orbit.closeUpRoute(wanted, from: plan.takeOff, over: elevation, aircraft: aircraft, camera: camera)
+                    if !wanted.edits.isEmpty, let model = elevation.site {
+                        // By themselves first, so what the pilot didn't touch flies as it did before they changed the rest.
+                        var untouched = route.stations(wanted, numberedFrom: passes.count, camera: camera, capture: orbit.capture, site: site)
+                        route.settle(as: try fill(&untouched))
+                        route = route.edited(wanted, in: model, keeping: aircraft.clearance(from: model), camera: camera, capture: orbit.capture)
+                    }
                     closeUps = route
                     chunks += route.stations(wanted, numberedFrom: passes.count, camera: camera, capture: orbit.capture, site: site)
                 } catch { closeUpProblem = error }
@@ -71,31 +77,35 @@ public enum Planner {
             flight.waypoints.count <= FlightCheck.waypointLimit && flight.check.minutes <= aircraft.plannedMinutes
         }
 
-        // Fill each flight with whole lines, so flights join along a line's side overlap.
-        var flights: [Flight] = []
-        var start = 0
-        while start < chunks.count {
-            var end = start + 1
-            var flight = fly(chunks[start..<end])
-            // Close-ups get flights of their own, so they can be flown again by themselves.
-            while end < chunks.count, chunks[end][0].isClose == chunks[start][0].isClose {
-                let longer = fly(chunks[start...end])
-                guard fits(longer) else { break }
-                flight = longer
-                end += 1
+        /// Fills each flight with whole lines, so flights join along a line's side overlap.
+        func fill(_ chunks: inout [[Station]]) throws(PlanError) -> [Flight] {
+            var flights: [Flight] = []
+            var start = 0
+            while start < chunks.count {
+                var end = start + 1
+                var flight = fly(chunks[start..<end])
+                // Close-ups get flights of their own, so they can be flown again by themselves.
+                while end < chunks.count, chunks[end][0].isClose == chunks[start][0].isClose {
+                    let longer = fly(chunks[start...end])
+                    guard fits(longer) else { break }
+                    flight = longer
+                    end += 1
+                }
+                if !fits(flight), end == start + 1, chunks[start].count >= 8, plan.route.canSplit || chunks[start][0].isClose {
+                    let half = chunks[start].count / 2
+                    chunks.replaceSubrange(start...start, with: [Array(chunks[start][..<half]), Array(chunks[start][half...])])
+                    continue
+                }
+                flights.append(flight)
+                start = end
+                guard flights.count <= 40 else {
+                    throw .invalid("This needs more than 40 flights. "
+                        + (plan.route.subject == nil ? "Fly higher or map a smaller area." : "Use less detail or less overlap."))
+                }
             }
-            if !fits(flight), end == start + 1, chunks[start].count >= 8, plan.route.canSplit || chunks[start][0].isClose {
-                let half = chunks[start].count / 2
-                chunks.replaceSubrange(start...start, with: [Array(chunks[start][..<half]), Array(chunks[start][half...])])
-                continue
-            }
-            flights.append(flight)
-            start = end
-            guard flights.count <= 40 else {
-                throw .invalid("This needs more than 40 flights. "
-                    + (plan.route.subject == nil ? "Fly higher or map a smaller area." : "Use less detail or less overlap."))
-            }
+            return flights
         }
+        var flights = try fill(&chunks)
         closeUps?.settle(as: flights)
         let check = ZoneCheck(plan, zones, over: elevation)
         var entered: Set<Zone.ID> = []
@@ -223,6 +233,8 @@ struct Station {
     var isLevel = false
     /// Close to a building, at a height worked out from what stands around it.
     var isClose = false
+    /// Where the pilot put it, so only they move it.
+    var isHeld = false
     /// How far ahead of the drone the middle of the photo is, over the ground. Nil when it faces a place.
     var reach: Double?
 
@@ -376,6 +388,8 @@ struct Site {
             let route = stations.map { SIMD3($0.point.x, $0.point.y, up($0)) }
             var lifts = Array(repeating: 0.0, count: route.count)
             for i in route.indices.dropLast() where stations[i].pass != nil || stations[i + 1].pass != nil {
+                // Four waypoints shape each leg. Around one the pilot moved, they decide.
+                if stations[max(i - 1, 0)...min(i + 2, stations.count - 1)].contains(where: \.isHeld) { continue }
                 let lift = FlownCurve.points(route, from: i, every: 0.5).compactMap { obstacles.nearest(to: Point($0.x, $0.y), up: $0.z)?.lift }.max() ?? 0
                 guard lift > 0.01, lift < Self.sag else { continue }
                 for j in [i, i + 1] where stations[j].pass != nil { lifts[j] = max(lifts[j], lift) }

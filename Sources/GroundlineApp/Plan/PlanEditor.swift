@@ -802,6 +802,9 @@ final class PlanEditor {
         }
     }
 
+    /// Whether the mission matches the plan already.
+    var isSettled: Bool { plan != nil && planned == plan }
+
     /// Returns once the mission matches the plan.
     func settle() async { while isPlanning { try? await Task.sleep(for: .milliseconds(20)) } }
 

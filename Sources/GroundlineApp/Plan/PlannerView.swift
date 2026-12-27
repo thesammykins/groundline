@@ -17,6 +17,7 @@ struct PlannerView: View {
     @State private var place: String?
     @State private var isSearching = true
     @State private var canUndo = false
+    @State private var canRedo = false
     /// What the map last moved to show.
     @State private var shown: Extent?
     @Environment(\.newDocument) private var newDocument
@@ -83,6 +84,10 @@ struct PlannerView: View {
                 ToolbarItem(placement: .primaryAction) {
                     Button("Undo") { undoManager?.undo() }.disabled(!canUndo)
                 }
+                // Points are tried out one way and then another.
+                if isSettingCloseUps {
+                    ToolbarItem(placement: .primaryAction) { Button("Redo") { undoManager?.redo() }.disabled(!canRedo) }
+                }
             }
         }
         .sheet(item: $sending) { sending in
@@ -112,7 +117,7 @@ struct PlannerView: View {
         .onChange(of: document.plan?.takeOff) { _, takeOff in
             if let takeOff, !camera.shows(takeOff) { showPlan() }
         }
-        .onReceive(Self.undoChanges) { _ in canUndo = undoManager?.canUndo ?? false }
+        .onReceive(Self.undoChanges) { _ in (canUndo, canRedo) = (undoManager?.canUndo ?? false, undoManager?.canRedo ?? false) }
         .onChange(of: editor.mode) {
             hideCloseUps()
             closeUps?.close()

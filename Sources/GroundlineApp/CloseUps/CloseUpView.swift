@@ -6,9 +6,13 @@ struct CloseUpView: View {
     let model: CloseUpModel
     let width: Double
     let done: () -> Void
-    @State private var mesh: SiteMesh?
-    /// Finer, for what the camera sees.
+    /// Until something says what stands there.
+    @State private var bare: SiteMesh?
+    @State private var shape: SiteShape?
+    /// For what the camera sees.
     @State private var near: SiteMesh?
+    @State private var camera: SiteCamera?
+    @State private var stage = CGSize.zero
 
     /// What the surface is worked out from.
     private struct Key: Equatable {
@@ -27,10 +31,25 @@ struct CloseUpView: View {
                    origin: model.site?.origin, source: model.site?.source, isPlanned: route != nil)
     }
 
+    /// What the photo is of.
+    private struct Subject: Equatable {
+        let origin: Coordinate?
+        let source: SiteModel.Source?
+    }
+
     var body: some View {
         HStack(spacing: 0) {
             VStack(spacing: 0) {
-                ZStack { if let mesh { CloseUpScene(model: model, mesh: mesh) } }.frame(maxWidth: .infinity, maxHeight: .infinity)
+                if let camera, shape != nil { bar(camera) }
+                ZStack {
+                    if let camera, let shape {
+                        CloseUpScene(model: model, camera: camera, shape: shape, out: key.wide)
+                            .overlay(alignment: .bottomTrailing) { zoom(camera) }
+                            .overlay(alignment: .bottomLeading) { if model.photo != nil, camera.photo > 0 { credit } }
+                    } else if let bare { BareScene(mesh: bare, turn: turn) }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .onGeometryChange(for: CGSize.self) { $0.size } action: { stage = $0 }
                 if let site = model.site, !model.nodes.isEmpty {
                     HStack(alignment: .bottom, spacing: 10) {
                         Button(model.isPlaying ? "Pause" : "Play", systemImage: model.isPlaying ? "pause" : "play") { model.isPlaying ? model.stop() : model.play() }
@@ -50,16 +69,81 @@ struct CloseUpView: View {
         .font(.callout)
         .background(Color(nsColor: .windowBackgroundColor))
         .onChange(of: key, initial: true) { build() }
+        .task(id: Subject(origin: model.site?.origin, source: model.site?.source)) { await model.loadPhoto() }
         .onChange(of: model.nodes.map(\.spot.point)) { model.keepPlace() }
     }
 
     private func build() {
-        guard let orbit = model.orbit, let ground = model.editor.ground else { return (mesh, near) = (nil, nil) }
+        guard let orbit = model.orbit, let ground = model.editor.ground else { return (bare, shape, near) = (nil, nil, nil) }
         let key = key
-        guard model.site != nil else { return (mesh, near) = (SiteMesh(ground, around: orbit, within: key.wide), nil) }
+        guard let site = model.site else { return (bare, shape, near) = (SiteMesh(ground, around: orbit, within: key.wide), nil, nil) }
         let lift = model.lift, walls = model.route?.building.walls.map { SiteMesh.Side(a: $0.a, b: $0.b, foot: $0.foot + lift, eave: $0.eave + lift) } ?? []
-        mesh = SiteMesh(ground, around: orbit.centre, within: key.wide, cells: 2, building: walls)
+        (bare, shape) = (nil, SiteShape(ground, around: orbit.centre, within: min(key.wide + 25, site.reach)))
         near = SiteMesh(ground, around: orbit.centre, within: key.wide, cells: 1, building: walls)
+        if camera == nil, let near { camera = SiteCamera(turn: turn, middle: near.middle) }
+    }
+
+    /// From where the pilot stands, a little to one side.
+    private var turn: Double {
+        let away = model.editor.plan.flatMap { plan in model.orbit.map { LocalFrame(origin: plan.takeOff).point($0.centre) } } ?? Point(0, 1)
+        return atan2(away.x, away.y) * 180 / .pi + 18
+    }
+
+    // MARK: Over the site
+
+    /// Everywhere the drone goes.
+    private var spots: [Spot] { (model.route?.spots ?? []).map { Spot(x: $0.point.x, y: $0.point.y, z: $0.height + model.lift) } }
+
+    private func bar(_ camera: SiteCamera) -> some View {
+        HStack(spacing: 10) {
+            Picker("Look", selection: Binding(get: { camera.angle }, set: { new in
+                if camera.isLining { camera.setLining(false, over: spots, in: stage) }
+                camera.look(new, over: spots, in: stage)
+            })) {
+                Text("3D").tag(SiteCamera.Angle.turned)
+                Text("Above").tag(SiteCamera.Angle.above)
+            }
+            .fixedSize()
+            if model.photo != nil {
+                Picker("Show", selection: Binding(get: { camera.skin }, set: { new in
+                    if camera.isLining { camera.setLining(false, over: spots, in: stage) }
+                    camera.show(new)
+                })) {
+                    Text(model.site?.isFootage == true ? "Footage" : "LiDAR").tag(SiteCamera.Skin.survey)
+                    Text("Both").tag(SiteCamera.Skin.both)
+                    Text("Photo").tag(SiteCamera.Skin.photo)
+                }
+                .fixedSize()
+                if model.editor.closeUps != nil, !camera.isLining {
+                    Button("Line Up Photo") {
+                        model.choose(nil)
+                        camera.setLining(true, over: spots, in: stage)
+                    }
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .padding(EdgeInsets(top: 10, leading: 12, bottom: 10, trailing: 12))
+    }
+
+    private func zoom(_ camera: SiteCamera) -> some View {
+        VStack(spacing: 4) {
+            ForEach([("Zoom In", "plus", 1.5), ("Zoom Out", "minus", 1 / 1.5)], id: \.0) { name, symbol, times in
+                Button(name, systemImage: symbol) {
+                    let chosen = model.chosen.flatMap { model.place(of: $0) }.map { Spot(x: $0.point.x, y: $0.point.y, z: $0.height + model.lift) }
+                    camera.zoom(by: times, towards: chosen)
+                }
+                .labelStyle(.iconOnly).frame(width: 24, height: 22).help(name)
+            }
+        }
+        .padding(10)
+    }
+
+    /// Apple asks for its name wherever its pictures are.
+    private var credit: some View {
+        Text("Apple Maps").font(.system(size: 10)).foregroundStyle(.white).shadow(color: .black.opacity(0.8), radius: 1.5).padding(8).allowsHitTesting(false)
     }
 
     // MARK: Beside it
@@ -101,9 +185,15 @@ struct CloseUpView: View {
             }
             .padding(16)
             .disabled(model.editor.ground == nil)
+        } else if let camera, camera.isLining {
+            LiningUp(model: model) { camera.setLining(false, over: spots, in: stage) }
         } else {
             ScrollView {
-                VStack(alignment: .leading, spacing: 12) { settings }.besideScrollBar()
+                VStack(alignment: .leading, spacing: 12) {
+                    if let near { ViewHere(model: model, mesh: near) }
+                    if let chosen = model.chosen, let route = model.route, route.spots.indices.contains(chosen) { PointSettings(model: model, route: route, index: chosen) } else { settings }
+                }
+                .besideScrollBar()
             }
             .scrollBounceBehavior(.basedOnSize)
             VStack(alignment: .leading, spacing: 12) { results }
@@ -113,7 +203,6 @@ struct CloseUpView: View {
     }
 
     @ViewBuilder private var settings: some View {
-        if let near { ViewHere(model: model, mesh: near) }
         HStack {
             Text("Close-ups").foregroundStyle(.secondary)
             Spacer()
@@ -122,7 +211,6 @@ struct CloseUpView: View {
         if let closeUps = model.editor.closeUps, let distances = model.distances {
             slider("How Close", metres(closeUps.distance), closeUps.distance, in: distances) { distance in model.change { $0.distance = distance } }
             slider("Fly Higher", closeUps.higher == 0 ? "0 m" : "+\(metres(closeUps.higher))", closeUps.higher, in: CloseUps.highers) { higher in model.change { $0.higher = higher } }
-            HeightHere(model: model)
         }
     }
 
@@ -136,7 +224,14 @@ struct CloseUpView: View {
                 .monospacedDigit()
             }
         }
-        if let trouble = model.editor.trouble, trouble.isBlocking {
+        if let tight = model.tight, model.editor.closeUps != nil {
+            Text(Self.warning(tight)).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+            // Nil while it is worked out, and empty when nothing does it.
+            if model.editor.fixes?.isEmpty != true {
+                wide(Button { if let fix = model.editor.fixes?.first { model.editor.apply(fix) } } label: { filling(model.editor.fixes?.first?.title ?? "Clear It") }.buttonStyle(.borderedProminent))
+                    .disabled(model.editor.fixes == nil)
+            }
+        } else if let trouble = model.editor.trouble, trouble.isBlocking {
             Text(trouble.text).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
             if model.editor.mission?.closedZone == nil, let fix = model.editor.fixes?.first {
                 wide(Button { model.editor.apply(fix) } label: { filling(fix.title) }.buttonStyle(.borderedProminent))
@@ -147,6 +242,12 @@ struct CloseUpView: View {
         if let problem = model.problem { Text(problem).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
         survey
         wide(Button(action: done) { filling("Done") }.buttonStyle(.borderedProminent))
+    }
+
+    /// "Only 3.9 m from the building after point 12".
+    private static func warning(_ tight: CloseUpRoute.Tight) -> String {
+        let place = tight.from.map { tight.to == nil ? "on the way home" : "after point \($0 + 1)" } ?? "on the way in"
+        return "Only \(tenths(tight.away)) from \(tight.isBuilding ? "a building" : "something \(metres(tight.height)) tall") \(place). Keep \(tenths(tight.limit)) away."
     }
 
     /// How far the survey can be relied on.
@@ -211,24 +312,120 @@ private struct LabelledSlider: View {
     }
 }
 
-/// How high the drone is at the playhead, which can be set by hand.
-private struct HeightHere: View {
+/// Everything about the chosen point, to the tenth of a metre.
+private struct PointSettings: View {
     let model: CloseUpModel
+    let route: CloseUpRoute
+    let index: Int
 
     var body: some View {
-        if let node = model.node(at: model.at) {
-            LabelledSlider(name: "Height Here", text: metres(node.spot.aboveGround), value: node.spot.aboveGround, range: model.heights(at: node),
-                           change: { model.setHeight($0, at: node) }, commit: model.editor.commit)
-                .overlay(alignment: .top) {
-                    if node.spot.isSet {
-                        Button("Reset") {
-                            model.setHeight(nil, at: node)
-                            model.editor.commit()
-                        }
-                        .buttonStyle(.borderless)
-                    }
-                }
+        let spots = route.spots, spot = spots[index], place = model.place(of: index) ?? (spot.point, spot.height), way = place.point - spot.planned.point
+        let ground = model.site?.ground(at: place.point) ?? spot.ground
+        HStack {
+            Text("Point \(index + 1) of \(spots.count)").monospacedDigit()
+            Spacer()
+            Button("Close", systemImage: "xmark") { model.choose(nil) }.labelStyle(.iconOnly).buttonStyle(.borderless).help("Back to all close-ups")
         }
+        if model.orbit?.capture == .photos {
+            HStack {
+                Text("Take a Photo").foregroundStyle(.secondary)
+                Spacer()
+                Toggle("Take a Photo", isOn: Binding(get: { spot.takesPhoto }, set: { model.setPhoto($0) })).toggleStyle(.switch).controlSize(.mini).labelsHidden()
+            }
+        }
+        VStack(spacing: 6) {
+            Metres(name: "East", value: way.x) { set($0 - way.x, 0) }
+            Metres(name: "North", value: way.y) { set(0, $0 - way.y) }
+            Metres(name: "Height", value: place.height - ground) { height in
+                guard model.take() else { return }
+                model.raise(to: ground + height)
+                model.letGo()
+            }
+        }
+        Text(nearest(place)).monospacedDigit().fixedSize(horizontal: false, vertical: true)
+        HStack(spacing: 8) {
+            Button { model.putBack() } label: { Text("Put Back").frame(maxWidth: .infinity) }.disabled(way.length < 0.05 && abs(place.height - ground - spot.planned.aboveGround) < 0.05)
+            Button { model.remove() } label: { Text("Delete").frame(maxWidth: .infinity) }.disabled(!route.canRemove(index))
+        }
+        .controlSize(.large)
+    }
+
+    private func set(_ east: Double, _ north: Double) {
+        guard model.take(), let start = model.held?.start else { return }
+        model.move(to: start.point + Point(east, north))
+        model.letGo()
+    }
+
+    private func nearest(_ place: (point: Point, height: Double)) -> String {
+        guard let site = model.site, let clearance = model.clearance, let near = site.neighbour(of: place.point, height: place.height, within: 12, keeping: clearance) else { return "Nothing within 12 m" }
+        return near.isBuilding ? "\(tenths(near.away)) from a building" : "\(tenths(near.away)) from something \(metres(near.height)) tall"
+    }
+}
+
+/// A length that can be typed.
+private struct Metres: View {
+    let name: String
+    let value: Double
+    let set: (Double) -> Void
+    @State private var typed = 0.0
+    @FocusState private var isFocused: Bool
+
+    /// What it shows, so nothing is ever "-0.0".
+    private var shown: Double { abs(value) < 0.05 ? 0 : (value * 10).rounded() / 10 }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text(name).foregroundStyle(.secondary)
+            Spacer()
+            TextField(name, value: $typed, format: .number.precision(.fractionLength(1)))
+                .multilineTextAlignment(.trailing)
+                .monospacedDigit()
+                .frame(width: 72)
+                .focused($isFocused)
+                .labelsHidden()
+                .onSubmit(send)
+                .onChange(of: isFocused) { if !isFocused { send() } }
+                .onChange(of: shown, initial: true) { typed = shown }
+            Text("m").foregroundStyle(.secondary)
+        }
+    }
+
+    private func send() {
+        if abs(typed - shown) > 0.04 { set(typed) }
+        // It can end up somewhere else, when something is in the way.
+        typed = shown
+    }
+}
+
+/// For when the roofs in the photo aren't where the survey has them.
+private struct LiningUp: View {
+    let model: CloseUpModel
+    let done: () -> Void
+
+    var body: some View {
+        let shift = model.shift, isMatched = model.editor.closeUps?.photoShift == nil && model.matched != nil, isOriginal = shift == .zero
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Line Up Photo")
+            VStack(alignment: .leading, spacing: 2) {
+                Text(CloseUpScene.shift(Point(shift.x, shift.y))).monospacedDigit()
+                Text(isMatched ? "Matched to the roofs" : isOriginal ? "Where Apple Maps puts it" : "Moved by hand").foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+            Group {
+                if !isOriginal { Button { move(.zero) } label: { filling("Show the Original") } }
+                if !isMatched, model.matched != nil { Button { move(nil) } label: { filling("Match the Roofs") } }
+                Button(action: done) { filling("Done") }.buttonStyle(.borderedProminent)
+            }
+            .controlSize(.large)
+        }
+        .padding(16)
+    }
+
+    private func filling(_ title: String) -> some View { Text(title).frame(maxWidth: .infinity) }
+
+    private func move(_ shift: SIMD2<Double>?) {
+        model.movePhoto(to: shift)
+        model.editor.commit()
     }
 }
 

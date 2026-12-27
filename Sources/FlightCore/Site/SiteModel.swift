@@ -35,9 +35,16 @@ public struct SiteModel: Sendable, Equatable {
     /// Something this low counts as ground: grass, a fence or a garden bed is under anything the drone would do.
     static let low = 1.0
 
+    /// Heights are kept to the centimetre, the same as in a saved plan, so opening one again never changes a flight.
     init(source: Source, origin: Coordinate, side: Int, ground: [Float], top: [Float], isBuilding: [Bool]) {
-        (self.source, self.origin, self.side, self.ground, self.top, self.isBuilding) = (source, origin, side, ground, top, isBuilding)
+        let base = Self.base(of: ground)
+        func kept(_ heights: [Float]) -> [Float] { heights.map { $0.isNaN ? .nan : base + Float(Self.centimetres($0, over: base)) / 100 } }
+        (self.source, self.origin, self.side, self.ground, self.top, self.isBuilding) = (source, origin, side, kept(ground), kept(top), isBuilding)
     }
+
+    /// The whole metre that heights are counted from.
+    private static func base(of ground: [Float]) -> Float { (((ground.min() ?? 0) * 100).rounded() / 100).rounded(.down) }
+    private static func centimetres(_ height: Float, over base: Float) -> UInt16 { UInt16(min(max((height - base) * 100, 0), 65_534).rounded()) }
 
     /// From points within `reach` metres of a place.
     init?(_ points: [PointCloud.Point], around origin: Coordinate, reach: Double, surveyed: Date?) {
@@ -276,14 +283,14 @@ extension SiteModel: Codable {
         try values.encode(origin, forKey: .origin)
         try values.encode(side, forKey: .side)
         if isGridGuessed { try values.encode(true, forKey: .isGridGuessed) }
-        let base = (ground.min() ?? 0).rounded(.down)
+        let base = Self.base(of: ground)
         var data = Data()
         data.append(little: base.bitPattern)
         for heights in [ground, top] {
             // Differences along a row are small, so they pack better.
             var last: UInt16 = 0
             for height in heights {
-                let now = height.isNaN ? UInt16.max : UInt16(min(max((height - base) * 100, 0), 65_534).rounded())
+                let now = height.isNaN ? UInt16.max : Self.centimetres(height, over: base)
                 data.append(little: now &- last)
                 last = now
             }
