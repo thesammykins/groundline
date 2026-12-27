@@ -104,7 +104,7 @@ public struct PowerMap: Sendable, Codable, Equatable {
 
 extension Point {
     /// The nearest part of a straight line.
-    func nearest(on a: Point, _ b: Point) -> Point {
+    public func nearest(on a: Point, _ b: Point) -> Point {
         let way = b - a, square = way.x * way.x + way.y * way.y
         return a + way * (square > 0 ? min(max(((x - a.x) * way.x + (y - a.y) * way.y) / square, 0), 1) : 0)
     }

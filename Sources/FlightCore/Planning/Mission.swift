@@ -42,9 +42,24 @@ public struct Mission: Sendable {
         return (first.zone, first.limit, found.count == flights.count && found.allSatisfy(\.1), found.map(\.0))
     }
 
-    /// How many times the drone climbs to clear power lines.
-    public var climbsOverWires: Int {
-        flights.reduce(0) { count, flight in count + zip([false] + flight.waypoints.map(\.isOverWires), flight.waypoints.map(\.isOverWires)).count { !$0 && $1 } }
+    /// Where the drone climbs to clear something on the map.
+    public struct Climbs: Sendable {
+        public let over: Obstacle
+        /// How many times it does.
+        public let places: Int
+        /// The rings or rows that do, in order.
+        public let passes: [Int]
+        /// The highest it goes for that, above the ground.
+        public let top: Double
+    }
+
+    /// For each kind of thing on the map that makes it climb.
+    public var climbs: [Climbs] {
+        [Obstacle.tree, .building, .wire].compactMap { kind -> Climbs? in
+            let over = flights.flatMap(\.waypoints).filter { $0.over == kind }
+            let places = flights.reduce(0) { count, flight in count + zip([nil] + flight.waypoints.map(\.over), flight.waypoints.map(\.over)).count { $0 != kind && $1 == kind } }
+            return over.map(\.aboveGround).max().map { Climbs(over: kind, places: places, passes: Set(over.compactMap(\.pass)).sorted(), top: $0) }
+        }
     }
 
     /// Height to set for Return to Home in DJI Fly, high enough for every flight.
@@ -90,6 +105,13 @@ public struct Flight: Sendable {
     /// Whether this is a flight of close-ups, which never share one with rings.
     public var isClose: Bool { waypoints.contains(where: \.isClose) }
 
+    /// The curve the drone really flies from a waypoint to the next, a couple of metres at a time, and how high above take-off that is.
+    public func way(after waypoint: Int) -> [(place: Coordinate, height: Double)] {
+        let first = max(waypoint - 1, 0), near = waypoints[first...min(waypoint + 2, waypoints.count - 1)], frame = LocalFrame(origin: waypoints[waypoint].place)
+        let route = near.map { let p = frame.point($0.place); return SIMD3(p.x, p.y, $0.height) }
+        return FlownCurve.points(route, from: waypoint - first, every: 2).map { (frame.coordinate(Point($0.x, $0.y)), $0.z) }
+    }
+
     /// How many of the photos are on a map's cross, with the camera tilted.
     public var photosOnCross: Int {
         waypoints.count { $0.action == .photo && $0.cross != nil } + timed.count(where: \.isOnCross)
@@ -121,8 +143,12 @@ public struct Waypoint: Sendable {
     public let cross: Int?
     /// Close to a building, at a height worked out from what stands around it.
     public let isClose: Bool
-    /// Higher than it would be, to clear a power line.
-    public let isOverWires: Bool
+    /// What it is higher than it would be to clear: a power line, or something the pilot put on the map.
+    public let over: Obstacle?
+    /// The point of a path that this is at, or was at last.
+    public let spot: Int?
+    /// On the way from one path to the next.
+    public let isJoin: Bool
 
     /// Whether the leg to the next waypoint is on one of the cross's lines, not in the turn between them.
     public func isOnCross(to next: Waypoint) -> Bool { cross != nil && cross == next.cross }
@@ -159,9 +185,12 @@ public enum FlightIssue: Error, Sendable, Equatable {
     case belowTakeOff(Double, waypoint: Int)
     /// How tall whatever stands there is.
     case takeOffCovered(Double)
-    case wiresOverTakeOff
+    /// A power line, or something the pilot put on the map.
+    case takeOffBeside(Obstacle)
     case beyondDJILimit(Double)
     case noGroundData(waypoint: Int)
+    /// Goes past the edge of a site, so nobody knows what stands there. Whether the site came from footage.
+    case beyondSite(isFootage: Bool)
     case tooManyWaypoints(Int)
     case tooLong(minutes: Double, limit: Double)
     /// `limit` is how high above the ground the drone may still fly there.
@@ -175,7 +204,7 @@ public enum FlightIssue: Error, Sendable, Equatable {
     private var waypoint: Int? {
         switch self {
         case .aboveCeiling(_, _, let at), .belowClearance(_, _, let at), .tooClose(_, _, _, _, let at), .belowTakeOff(_, let at), .noGroundData(let at): at
-        case .takeOffCovered, .wiresOverTakeOff, .beyondDJILimit, .tooManyWaypoints, .tooLong, .inZone: nil
+        case .takeOffCovered, .takeOffBeside, .beyondSite, .beyondDJILimit, .tooManyWaypoints, .tooLong, .inZone: nil
         }
     }
 
@@ -191,17 +220,19 @@ public enum FlightIssue: Error, Sendable, Equatable {
         case .belowClearance(let height, let limit, _):
             "Drops to \(m(height.rounded(.down))) above the ground. The least here is \(m(limit))."
         case .tooClose(let away, let kind, let height, let limit, _):
-            "Comes within \(tenths(away)) of \(kind == .wire ? "a power line" : "something \(m(height)) tall"). Keep \(tenths(limit)) away."
+            "Comes within \(tenths(away)) of \(kind.name(height)). Keep \(tenths(limit)) away."
         case .belowTakeOff:
             "The drone can’t fly below where it takes off, and this route does. Take off from lower ground."
         case .takeOffCovered(let height):
             "Something \(m(height)) tall stands where the drone takes off. Take off from open ground."
-        case .wiresOverTakeOff:
-            "A power line is too close to where the drone takes off. Take off further away from it."
+        case .takeOffBeside(let kind):
+            "\(kind.name(0).prefix(1).uppercased() + kind.name(0).dropFirst()) is too close to where the drone takes off. Take off further away from it."
         case .beyondDJILimit(let height):
             "Climbs \(m(height)) above take-off. DJI drones stop at 500 m."
         case .noGroundData:
             "Part of the route has no ground heights."
+        case .beyondSite(let isFootage):
+            "This goes further than the \(isFootage ? "footage" : "LiDAR") does, so Groundline can’t tell what stands there. Keep the paths and take-off closer in."
         case .tooManyWaypoints(let count):
             "Needs \(count) waypoints. Flights stop at \(FlightCheck.waypointLimit), because longer ones have frozen controllers."
         case .tooLong(let minutes, let limit):

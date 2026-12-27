@@ -64,12 +64,12 @@ enum AgentServer {
         var description: JSON {
             let (title, text) = switch self {
             case .list: ("List flights", "Lists every flight that has footage, newest first: what it captured, when, and its clips or how many photos.")
-            case .find: ("Find footage", "Says which clip shows each ring, row or line of a flight, from which second to which, with the camera's tilt and lens and where the drone starts.")
+            case .find: ("Find footage", "Says which clip shows each ring, row, line or path of a flight, from which second to which, with the camera's tilt and lens and where the drone starts.")
             case .check: ("Check for missing photos", "Compares a flight's photos, or its video, with what the plan asked for, and says where anything is missing.")
-            case .pick: ("Pick frames", "Picks images for a Gaussian splat or a 3D model: frames spread evenly along each ring, row or line, as seconds into each clip, or the photos. Each comes with where the drone was.")
+            case .pick: ("Pick frames", "Picks images for a Gaussian splat or a 3D model: frames spread evenly along each ring, row, line or path, as seconds into each clip, or the photos. Each comes with where the drone was.")
             }
             let flight: JSON = ["type": "string", "description": "A flight's name from list_flights. The newest if left out."]
-            let number: JSON = ["type": "integer", "minimum": 1, "description": "Only this ring, row or line. Close-ups are numbered on from the last one."]
+            let number: JSON = ["type": "integer", "minimum": 1, "description": "Only this ring, row, line or path. Close-ups are numbered on from the last one."]
             return ["name": .text(rawValue), "title": .text(title), "description": .text(text), "annotations": ["readOnlyHint": true, "openWorldHint": false],
                     "inputSchema": ["type": "object", "properties": self == .list ? [:] : self == .check ? ["flight": flight] : ["flight": flight, "number": number]]]
         }

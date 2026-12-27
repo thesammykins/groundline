@@ -24,8 +24,8 @@ public struct FlightCheck: Sendable {
     }
     private(set) var tooClose: [TooClose] = []
 
-    /// Whether the leg after a waypoint comes too close to a power line.
-    public func isNearWires(after waypoint: Int) -> Bool { tooClose.contains { $0.waypoint == waypoint && $0.kind == .wire } }
+    /// Whether the leg after a waypoint comes too close to something.
+    public func isTooClose(after waypoint: Int) -> Bool { tooClose.contains { $0.waypoint == waypoint } }
 
     /// Height to set for Return to Home in DJI Fly. It clears the ground on the straight line
     /// home from everywhere on the route.
@@ -44,7 +44,7 @@ public struct FlightCheck: Sendable {
     /// DJI Fly holds 200, but pilots report the RC 2 freezing on missions of 100 to 200.
     static let waypointLimit = 150
 
-    init(_ waypoints: [Waypoint], takeOff: Coordinate, elevation: ElevationGrid, obstacles: Obstacles?, limits: Limits, plannedMinutes: Double) {
+    init(_ waypoints: [Waypoint], takeOff: Coordinate, elevation: ElevationGrid, obstacles: Obstacles?, limits: Limits, plannedMinutes: Double, needsSite: Bool = false) {
         let frame = LocalFrame(origin: takeOff)
         guard let home = elevation.ground(at: takeOff), let first = waypoints.first, let last = waypoints.last else {
             blocking = [.noGroundData(waypoint: 0)]
@@ -106,8 +106,8 @@ public struct FlightCheck: Sendable {
 
         for waypoint in waypoints {
             let from = frame.point(waypoint.place)
-            // A power line is narrow enough to fall between places further apart.
-            let steps = max(1, Int(from.length / (obstacles?.hasWires == true ? 1 : 5)))
+            // A power line or a tree is narrow enough to fall between places further apart.
+            let steps = max(1, Int(from.length / (obstacles?.hasMarked == true ? 1 : 5)))
             for step in 0...steps {
                 let place = frame.coordinate(from * (Double(step) / Double(steps)))
                 if let ground = elevation.ground(at: place) { returnHeight = max(returnHeight, ground - home + limits.clearance) }
@@ -128,8 +128,9 @@ public struct FlightCheck: Sendable {
 
         // First, because every other height is measured from there.
         if let height = obstacles?.overTakeOff { blocking.append(.takeOffCovered(height)) }
-        if obstacles?.hasWiresOverTakeOff == true { blocking.append(.wiresOverTakeOff) }
+        if let kind = obstacles?.besideTakeOff { blocking.append(.takeOffBeside(kind)) }
         if let missing { blocking.append(.noGroundData(waypoint: missing)) }
+        if needsSite, !elevation.isSurveyed, let site = elevation.site { blocking.append(.beyondSite(isFootage: site.isFootage)) }
         if let (height, at) = highest, height > ceiling + 0.05 {
             blocking.append(.aboveCeiling(height, limit: ceiling, waypoint: at))
         }

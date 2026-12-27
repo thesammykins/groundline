@@ -334,7 +334,7 @@ extension SiteModel {
                 low = max(low, isTall(cell) ? top + limit : Double(ground[cell]) + CloseUps.overGround)
             }
         }
-        return max(low, wires.lowest(at: p) ?? low)
+        return max(low, marked.lowest(at: p) ?? low)
     }
 
     /// How far to keep from what is in a cell. Buildings don't grow.

@@ -42,15 +42,18 @@ public enum Planner {
             chunks = try facade.stations(camera: camera, site: site)
         case .points(let route):
             chunks = [try Self.stations(route, camera: camera, site: site)]
+        case .paths(let route):
+            chunks = try route.stations(camera: camera, site: site)
         }
 
         func fly(_ chunks: ArraySlice<[Station]>) -> Flight {
             var stations = isTimedSurvey ? chunks.flatMap(Self.timedLine) : Array(chunks.joined())
             var photos: Int? = stations.count { $0.action == .photo }
-            if let subject = plan.route.subject {
+            if case .paths = plan.route { stations = site.joined(chunks) }
+            if let capture = plan.route.capture {
                 let last = stations.count - 1
                 (stations[0].stops, stations[last].stops) = (true, true)
-                switch subject.capture {
+                switch capture {
                 case .photos: break
                 case .timed: photos = chunks.indices.reduce(0) { $0 + (passes.indices.contains($1) ? passes[$1].photos : chunks[$1].count) }
                 case .video:
@@ -59,9 +62,9 @@ public enum Planner {
                 }
             }
             if case .points(let route) = plan.route, !route.followsGround {
-                stations = site.overWires(site.goingAndComing(stations))
+                stations = site.overMarked(site.goingAndComing(stations))
             } else {
-                stations = site.clearOnCurve(site.overWires(site.followingGround(site.goingAndComing(stations))))
+                stations = site.clearOnCurve(site.overMarked(site.followingGround(site.goingAndComing(stations))))
             }
             // On a timed survey the photos so far only mark where lines start and end.
             let lineEnds = isTimedSurvey ? stations.indices.filter { stations[$0].action == .photo && stations[$0].stops } : []
@@ -69,9 +72,12 @@ public enum Planner {
             let waypoints = site.waypoints(stations, every: camera.pace)
             let timed = site.timed(waypoints, lineEnds: lineEnds, every: camera.mode.interval)
             if isTimedSurvey { photos = timed.count }
+            if case .paths(let route) = plan.route, route.capture == .timed {
+                photos = Int(site.secondsOnPaths(waypoints) / camera.mode.interval) + 1
+            }
             return Flight(waypoints: waypoints, check: FlightCheck(
                 waypoints, takeOff: plan.takeOff, elevation: elevation, obstacles: site.obstacles, limits: limits,
-                plannedMinutes: aircraft.plannedMinutes), photos: photos, timed: timed)
+                plannedMinutes: aircraft.plannedMinutes, needsSite: plan.route.isPaths), photos: photos, timed: timed)
         }
         func fits(_ flight: Flight) -> Bool {
             flight.waypoints.count <= FlightCheck.waypointLimit && flight.check.minutes <= aircraft.plannedMinutes
@@ -172,6 +178,9 @@ public enum Planner {
                 (subject as? Orbit)?.closeUps.map { Camera.shutter(at: chunk[0].speed, pixel: camera.pixel(from: $0.distance)) }
             }
             capture = subject.capture
+        } else if case .paths(let route) = plan.route {
+            shutters = chunks.joined().map { Camera.shutter(at: $0.speed, pixel: camera.pixel(from: ($0.reach ?? 20) / cos($0.tilt * .pi / 180))) }
+            capture = route.capture
         } else {
             shutters = chunks.joined().filter { $0.action == .photo && !$0.stops }
                 .map { Camera.shutter(at: $0.speed, pixel: camera.pixel(from: $0.aboveGround)) }
@@ -203,10 +212,12 @@ public enum Planner {
 }
 
 private extension Route {
+    var isPaths: Bool { if case .paths = self { true } else { false } }
+
     /// Half a line or row still joins up with the rest, but half a ring leaves a gap.
     var canSplit: Bool {
         switch self {
-        case .survey, .facade: true
+        case .survey, .facade, .paths: true
         case .orbit, .tower, .points: false
         }
     }
@@ -235,14 +246,18 @@ struct Station {
     var isClose = false
     /// Where the pilot put it, so only they move it.
     var isHeld = false
-    /// Higher than it would be, to clear a power line.
-    var isOverWires = false
+    /// The point of a path that this is at, or was at last.
+    var spot: Int?
+    /// On the way from one path to the next.
+    var isJoin = false
+    /// What it is higher than it would be to clear: a power line, or something the pilot put on the map.
+    var over: Obstacle?
     /// How far ahead of the drone the middle of the photo is, over the ground. Nil when it faces a place.
     var reach: Double?
 
     /// Rather than on the way there or back.
     var isOnRoute: Bool { action == .photo || pass != nil }
-    /// Whether its height was decided before power lines come into it.
+    /// Whether its height was decided before power lines and what the pilot put on the map come into it.
     var isSettled: Bool { isHeld || isClose }
 }
 
@@ -251,7 +266,7 @@ struct Site {
     let elevation: ElevationGrid
     let limits: Limits
     let home: Double?
-    /// What stands around a building with rings around it, and power lines around anything. Other routes keep above the clearance for the rest,
+    /// What stands around a building with rings around it, and what is on the map around anything. Other routes keep above the clearance for the rest,
     /// or go by what the pilot sees.
     let obstacles: Obstacles?
 
@@ -297,7 +312,7 @@ struct Site {
             let trip = station.point.length
             guard station.pass != nil, station.aboveGround < heights.lowerBound, trip > Self.beside else { return [] }
             let away = if case .bearing(let bearing) = station.facing { Point(0, -1).rotated(clockwise: bearing) } else { station.point * (-1 / trip) }
-            let point = station.point + away * Self.beside
+            let point = station.spot == nil ? station.point + away * Self.beside : clearSide(of: station)
             // Take-off can be just there already.
             guard point.length > 0.5 else { return [] }
             return [Station(point: point, aboveGround: heights.lowerBound, tilt: station.tilt,
@@ -371,18 +386,18 @@ struct Site {
                 pass: a.pass == nil ? nil : b.pass, cross: a.cross == b.cross ? b.cross : nil)
     }
 
-    /// The same, higher where it would come too close to a power line. Close-ups are clear of them already, and a point placed by hand
+    /// The same, higher where it would come too close to a power line, or to something the pilot put on the map. Close-ups are clear of them already, and a point placed by hand
     /// stays where it is: `FlightCheck` says when that is too low.
-    func overWires(_ stations: [Station]) -> [Station] {
-        guard let obstacles, obstacles.hasWires, var last = stations.first else { return stations }
-        // A long way only climbs beside the line.
+    func overMarked(_ stations: [Station]) -> [Station] {
+        guard let obstacles, obstacles.hasMarked, var last = stations.first else { return stations }
+        // A long way only climbs beside what it is for.
         var route = [last]
         for next in stations.dropFirst() {
             let length = last.point.distance(to: next.point), from = up(last), to = up(next)
             if length > 25, !(last.isClose && next.isClose) {
                 let lifts = (0...Int(length)).map { step in
                     let t = Double(step) / length
-                    return obstacles.liftOverWires(at: last.point + (next.point - last.point) * t, up: from + (to - from) * t)
+                    return obstacles.liftOverMarked(at: last.point + (next.point - last.point) * t, up: from + (to - from) * t)
                 }
                 if let first = lifts.firstIndex(where: { $0 > 0 }), let end = lifts.lastIndex(where: { $0 > 0 }) {
                     let ramp = lifts.max()! / CloseUps.slope + 2
@@ -402,27 +417,32 @@ struct Site {
         // Lifting one leg bends the next, so this takes a few goes.
         for _ in 0..<10 {
             let places = route.map { SIMD3($0.point.x, $0.point.y, up($0)) }
-            var lifts = Array(repeating: 0.0, count: route.count)
+            var lifts = Array(repeating: 0.0, count: route.count), whys = [Obstacle?](repeating: nil, count: route.count)
             for i in route.indices.dropLast() where !(route[i].isClose && route[i + 1].isClose) {
                 let a = places[i], b = places[i + 1], steps = max(1, Int(route[i].point.distance(to: route[i + 1].point).rounded(.up)))
                 let way = (0...steps).map { a + (b - a) * (Double($0) / Double(steps)) } + FlownCurve.points(places, from: i, every: 0.5)
-                let low = way.map { (up: $0.z, lift: obstacles.liftOverWires(at: Point($0.x, $0.y), up: $0.z)) }.filter { $0.lift > 0.01 }
-                guard let lift = low.map(\.lift).max(), let clear = low.map({ $0.up + $0.lift }).max() else { continue }
+                let low = way.map { (point: Point($0.x, $0.y), up: $0.z, lift: obstacles.liftOverMarked(at: Point($0.x, $0.y), up: $0.z)) }.filter { $0.lift > 0.01 }
+                guard let worst = low.max(by: { $0.lift < $1.lift }), let clear = low.map({ $0.up + $0.lift }).max() else { continue }
+                let lift = worst.lift, why = obstacles.over(at: worst.point, up: worst.up)
                 // Four waypoints shape each leg. With one that stays where it is, going higher than this wouldn't help.
                 let isStuck = route[max(i - 1, 0)...min(i + 2, route.count - 1)].contains(where: \.isSettled)
-                for j in [i, i + 1] where !route[j].isSettled { lifts[j] = max(lifts[j], isStuck ? min(lift, clear + Self.sag - places[j].z) : lift) }
+                for j in [i, i + 1] where !route[j].isSettled {
+                    let new = isStuck ? min(lift, clear + Self.sag - places[j].z) : lift
+                    if new > lifts[j] { (lifts[j], whys[j]) = (new, why) }
+                }
             }
             guard lifts.contains(where: { $0 > 0 }) else { break }
             // Along a ring, row or line it climbs gently. Coming down to one can be steep.
             func ease(_ i: Int, from j: Int) {
                 guard route[i].isOnRoute, route[j].isOnRoute, !route[i].isSettled else { return }
-                lifts[i] = max(lifts[i], lifts[j] - route[i].point.distance(to: route[j].point) * CloseUps.slope)
+                let new = lifts[j] - route[i].point.distance(to: route[j].point) * CloseUps.slope
+                if new > lifts[i] { (lifts[i], whys[i]) = (new, whys[j]) }
             }
             for i in route.indices.dropFirst() { ease(i, from: i - 1) }
             for i in route.indices.dropLast().reversed() { ease(i, from: i + 1) }
             for i in route.indices where lifts[i] > 0 {
                 route[i] = raised(route[i], by: lifts[i] + 0.02)
-                route[i].isOverWires = true
+                route[i].over = whys[i] ?? route[i].over
             }
         }
         return route
@@ -454,8 +474,8 @@ struct Site {
             for i in route.indices.dropLast() where stations[i].pass != nil || stations[i + 1].pass != nil {
                 // Four waypoints shape each leg. Around one the pilot moved, they decide.
                 if stations[max(i - 1, 0)...min(i + 2, stations.count - 1)].contains(where: \.isHeld) { continue }
-                // Close-ups only looked at the way to the point beside them, and a power line can be on the way from take-off.
-                let steps = obstacles.hasWires && stations[i].isClose != stations[i + 1].isClose ? Int(stations[i].point.distance(to: stations[i + 1].point).rounded(.up)) * 2 : 0
+                // Close-ups only looked at the way to the point beside them, and something on the map can be on the way from take-off.
+                let steps = obstacles.hasMarked && stations[i].isClose != stations[i + 1].isClose ? Int(stations[i].point.distance(to: stations[i + 1].point).rounded(.up)) * 2 : 0
                 let straight = (0..<steps).map { route[i] + (route[i + 1] - route[i]) * (Double($0) / Double(steps)) }
                 let lift = (straight + FlownCurve.points(route, from: i, every: 0.5)).compactMap { obstacles.nearest(to: Point($0.x, $0.y), up: $0.z)?.lift }.max() ?? 0
                 guard lift > 0.01, lift < Self.sag else { continue }
@@ -539,7 +559,16 @@ struct Site {
             return Waypoint(place: frame.coordinate(station.point), height: height, aboveGround: station.aboveGround,
                             speed: max(speed, Self.slowest), tilt: station.tilt, facing: station.facing,
                             action: station.action, stops: station.stops, pass: station.pass, cross: station.cross, isClose: station.isClose,
-                            isOverWires: station.isOverWires)
+                            over: station.over, spot: station.spot, isJoin: station.isJoin)
+        }
+    }
+
+    /// From the start of the first path to the end of the last.
+    func secondsOnPaths(_ waypoints: [Waypoint]) -> Double {
+        zip(waypoints, waypoints.dropFirst()).reduce(0) { total, way in
+            let (a, b) = way
+            guard a.pass != nil || a.isJoin, b.pass != nil || b.isJoin else { return total }
+            return total + FlightCheck.seconds(from: a, to: b, over: frame.point(a.place).distance(to: frame.point(b.place)))
         }
     }
 

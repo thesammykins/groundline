@@ -48,6 +48,9 @@ do {
             print(String(format: "%d: tilt %.0f°, %.0f m away, %.0f m out, %.0f m up, %.1f cm per pixel, %.1f m/s, %d photos",
                          index + 1, pass.tilt, pass.distance, pass.out, pass.height, pass.pixel * 100, pass.speed, pass.photos))
         }
+        if case .paths(let route) = plan.route {
+            for (index, path) in route.paths.enumerated() { print("\(index + 1): \(path.name), \(m(path.out)) out, \(m(path.up)) up, \(path.speed.formatted()) m/s, \(path.spots.count) points") }
+        }
         for (index, pass) in (mission.closeUps?.passes ?? []).enumerated() {
             let heights = pass.spots.map { $0.height - $0.ground }
             print("\(plan.passes.count + index + 1): close-ups of the \(pass.kind == .roof ? "roof's edges" : "walls"), \(m(heights.min() ?? 0)) to \(m(heights.max() ?? 0)) up, \(pass.spots.count(where: \.takesPhoto)) photos")
@@ -63,7 +66,7 @@ do {
             for zone in zones.zones where mission.zones.contains(zone.id) { print("  passes through \(zone.name), \(zone.kind.rawValue) (\(zone.id))") }
         } else { print("no-fly zones not checked") }
         if zones?.hasPower != true { print("power lines not checked") }
-        if mission.climbsOverWires > 0 { print("climbs in \(mission.climbsOverWires) place\(mission.climbsOverWires == 1 ? "" : "s") to stay 6 m from power lines") }
+        for climbs in mission.climbs { print("climbs in \(climbs.places) place\(climbs.places == 1 ? "" : "s") to stay 6 m from \(climbs.over.name(0))") }
         for (index, flight) in mission.flights.enumerated() {
             let c = flight.check
             let turns = flight.timed.count { $0.isInTurn }

@@ -12,6 +12,8 @@ public struct FlightPlan: Sendable, Codable, Equatable {
     public var approvals: [Zone.ID] = []
     /// What the pilot changed about power lines, and ones they added.
     var wires = WireEdits()
+    /// Trees and buildings the pilot put on the map.
+    public var things: [Thing] = []
 
     public init(name: String, aircraftID: Aircraft.ID, megapixels: Int, takeOff: Coordinate, route: Route,
                 limits: Limits = Limits()) {
@@ -32,6 +34,7 @@ public struct FlightPlan: Sendable, Codable, Equatable {
         // Plans saved before zones were checked have none.
         approvals = try values.decodeIfPresent([Zone.ID].self, forKey: .approvals) ?? []
         wires = try values.decodeIfPresent(WireEdits.self, forKey: .wires) ?? WireEdits()
+        things = try values.decodeIfPresent([Thing].self, forKey: .things) ?? []
     }
 
     func camera() throws(PlanError) -> (Aircraft, Camera) {
@@ -42,13 +45,14 @@ public struct FlightPlan: Sendable, Codable, Equatable {
         switch route {
         case .survey(let survey): id = survey.lens ?? id
         case .points(let route): id = route.lens ?? id
+        case .paths(let route): id = route.lens
         case .orbit, .tower, .facade: break
         }
         guard let lens = aircraft.lenses.first(where: { $0.id == id }) else {
             throw .invalid("\(aircraft.name) has no \(id) mm lens")
         }
-        if let subject = route.subject {
-            return (aircraft, subject.capture == .video ? Camera(filming: lens) : Camera(lens, lens.photoModes[0], isTimed: subject.capture == .timed))
+        if let capture = route.capture {
+            return (aircraft, capture == .video ? Camera(filming: lens) : Camera(lens, lens.photoModes[0], isTimed: capture == .timed))
         }
         guard let mode = lens.photoModes.first(where: { $0.megapixels == megapixels }) else {
             throw .invalid("The \(id) mm lens on \(aircraft.name) does not take \(megapixels) MP photos")
@@ -61,11 +65,15 @@ public struct FlightPlan: Sendable, Codable, Equatable {
     /// does not have the plan's lens or photo size.
     public func pixel(from distance: Double) -> Double? { (try? camera())?.1.pixel(from: distance) }
 
+    /// Tangents of half of what the camera sees from side to side, and from bottom to top.
+    public var view: (across: Double, along: Double)? { (try? camera()).map { ($0.1.across, $0.1.along) } }
+
     /// Places that need ground heights around them.
     public var places: [Coordinate] {
         switch route {
         case .survey(let survey): return survey.area
         case .points(let route): return route.stops.map(\.place)
+        case .paths(let route): return route.paths.flatMap { path in path.spots.indices.map(path.place(of:)) }
         case .orbit(let orbit): return places(around: orbit.centre)
         case .tower(let tower): return places(around: tower.centre)
         case .facade(let facade):
@@ -115,6 +123,7 @@ public struct Limits: Sendable, Codable, Equatable {
     /// The lowest a leg may get above the ground.
     public func lowest(from a: Waypoint, to b: Waypoint, over source: ElevationSource) -> Double {
         if a.isClose || b.isClose { return CloseUps.overGround }
+        if a.isJoin || b.isJoin { return source.passClearance }
         if a.pass != nil, b.pass != nil { return source.passClearance }
         // Straight down beside a pass's first point, or up from its last.
         guard a.pass != nil || b.pass != nil else { return clearance }
@@ -129,6 +138,7 @@ public enum Route: Sendable, Codable, Equatable {
     case tower(Tower)
     case facade(Facade)
     case points(PointRoute)
+    case paths(PathRoute)
 
     /// What the route goes close around, when it does.
     public var subject: (any Subject)? {
@@ -137,7 +147,7 @@ public enum Route: Sendable, Codable, Equatable {
             case .orbit(let orbit): orbit
             case .tower(let tower): tower
             case .facade(let facade): facade
-            case .survey, .points: nil
+            case .survey, .points, .paths: nil
             }
         }
         set {
@@ -149,6 +159,9 @@ public enum Route: Sendable, Codable, Equatable {
             }
         }
     }
+
+    /// How the whole flight is recorded. Nil for surveys and points, whose photos are planned one at a time.
+    public var capture: Capture? { if case .paths(let route) = self { route.capture } else { subject?.capture } }
 }
 
 /// One thing flown close around in level passes, with the camera on it the whole way.
@@ -257,17 +270,30 @@ public struct Survey: Sendable, Codable, Equatable {
 
 /// Rings around a house, tank or statue, with the camera on the middle of it. All of them sit
 /// the same distance from there, so walls and roof get the same detail, apart from rings that
-/// are spread wider to take in the surroundings.
+/// are spread wider to take in the surroundings, or that the pilot put somewhere else.
 public struct Orbit: Subject, Codable, Equatable {
     public struct Ring: Sendable, Codable, Equatable {
         /// Camera tilt: -90 is straight down, 0 is level. The steeper it is, the higher the ring.
         public var tilt: Double
         /// How many times further out than the other rings.
         public var spread: Double
+        /// Where the pilot put it, whatever the other two say.
+        public internal(set) var place: Place?
 
         public init(tilt: Double, spread: Double = 1) {
             self.tilt = tilt
             self.spread = spread
+        }
+    }
+
+    /// Metres from the middle, and above the ground there.
+    public struct Place: Sendable, Codable, Equatable {
+        public var out: Double
+        public var up: Double
+
+        public init(out: Double, up: Double) {
+            self.out = out
+            self.up = up
         }
     }
 
@@ -276,6 +302,7 @@ public struct Orbit: Subject, Codable, Equatable {
     public var size: Double
     public var height: Double
     public var rings: [Ring]
+    /// `setDetail` takes the rings the pilot put somewhere along.
     public var detail: Double
     /// Photos around each ring. Unused for video.
     public var photosPerRing: Int

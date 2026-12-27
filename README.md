@@ -10,10 +10,11 @@ The app asks where you are flying, then what you are capturing:
 | Land | `Survey`, `map` | Lines over an area, and two tilted lines that cross it unless `Tilted Pass` is off |
 | Block | `Survey`, `model` | Two crossed sets of lines over an area, with the camera tilted |
 | Road | `Survey`, `road` | At least three lines along a road, creek or fence, around its bends |
-| House | `Orbit` | Rings around a house or tank, for a 3D model or a Gaussian splat. Once Groundline knows what stands there, close-ups of its walls and roof edges too |
+| House | `Orbit` | Rings around a house or tank, for a 3D model or a Gaussian splat. Each can be pulled in, out, up or down by itself. Once Groundline knows what stands there, close-ups of its walls and roof edges too |
 | Tower | `Tower` | Rings up a mast or silo |
 | Wall | `Facade` | Rows past one side of a building |
 | Points | `PointRoute` | Points placed by hand |
+| Custom | `PathRoute` | As many paths as you like around whatever is there, one after another, each with its own distance, height, speed and aim |
 
 After the flight, Add Footage takes the drone's card, finds which clips or photos are from the plan and what they missed, and exports
 images for a splat or a 3D model.
@@ -180,6 +181,38 @@ added and deleted at random, none came closer either. Fly the first one with a t
   be anything raised with flat pieces of a few metres.
 - `Sources/LazPerf` is the reading half of Hobu's [laz-perf](https://github.com/hobuinc/laz-perf) 3.4.0, under its own licence.
 
+## Custom flights
+
+Add puts another path on the map: round one building or several, along a wall, a ring, or point by point. They are flown in the order they
+are listed. Drag a path's line to move all of it in or out, a point to move only that point, and the circle it looks at to aim it somewhere
+else. Click the line to add a point. The strip under the map does the same for heights. The picture shows what the camera would see from the
+chosen point, and dragging it looks around.
+
+Round Buildings and Along a Wall need to know where the walls are, from LiDAR, from footage of the site, or from a building the pilot put on
+the map. Walls the camera sees at 1 cm or finer are green, coarser ones are white, and ones it misses are red.
+
+**Nobody has flown one yet.** Of 180 flights from random paths around one real house and one made-up one, none came more than 5 cm closer
+to a raw LiDAR point than the distances in the table above.
+
+- **A path goes where the pilot puts it.** Only new ones are raised over what is in their way. After that a leg too close to something turns
+  red, the flight can't be sent, and Clear It raises the points at both ends (`Planner.cleared`).
+- **Without a survey, Groundline only knows of what is on the map**, and checks nothing else.
+- **A `PathRoute.Spot` is kept as a place on the wall and a way out from it**, so changing Out moves every point, and one moved by hand keeps
+  how far it was moved.
+- **Between two paths the drone goes straight if that is clear**, and otherwise over the top, at 5 m/s. Without a survey it goes over whenever
+  that is 10 m or more.
+- **In Photos, there is a photo at every point and more between them**, 80% overlapped at the closest thing the camera looks at. Waypoints run
+  out at 150, so long paths go on to another flight. Video needs far fewer.
+
+## Things to avoid
+
+Add also puts a tree, a building or a power line on the map, for what no survey or map shows. A tree starts 8 m wide and 12 m tall, a building
+9 m wide and 7 m tall. Drag them, or type how wide and tall they are. Every kind of plan keeps 6 m from them, the same as from power lines.
+Rings, rows and lines climb over, and the panel says which. Points and paths wait for Clear It.
+
+- `Thing` is what the pilot put there. `MarkedRoom` is the room that those and power lines need, for a plan with a survey or without.
+- **A building has square corners and is as tall as it says from the highest ground under it**, so on a slope it counts as a little taller.
+
 ## Footage
 
 An export is one folder in Movies:
@@ -266,7 +299,7 @@ beside a line stops the flight and offers a move. Points placed by hand stay whe
 | Any the volunteers have drawn | OpenStreetMap, through Overpass, ODbL | For each site |
 | 66 kV and up | Geoscience Australia, CC BY 4.0 | For each site |
 
-- **Most lines along streets are on neither map.** No line on the map does not mean no wires. The pilot can draw one with Add Power Line, say one
+- **Most lines along streets are on neither map.** No line on the map does not mean no wires. The pilot can draw one with Add, say one
   is Not There, or set its height. All three go in the plan's `wires`.
 - **Neither map gives heights**, so `PowerLine.usual` goes by voltage, from what the network companies publish, and flights clear the tallest
   that is usual:

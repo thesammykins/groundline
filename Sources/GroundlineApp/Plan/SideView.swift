@@ -2,9 +2,10 @@ import FlightCore
 import MapKit
 import SwiftUI
 
-/// A subject from the side, on its hill, with the rings around it or the rows past it. Pulling
-/// one along its arc tilts the camera and pulling it in or out changes the distance. The
-/// subject's own top, and the lowest height for a tower or facade, can be pulled too.
+/// A subject from the side, on its hill, with the rings around it or the rows past it. The end of an
+/// orbit's ring pulls it in or out and its middle pulls it up or down. Pulling one of a tower's rings or a facade's rows along
+/// its arc tilts the camera, and in or out changes the distance. The subject's own top, the lowest height for a tower or facade,
+/// and what the pilot put on the map can be pulled too.
 struct SideView: View {
     let editor: PlanEditor
     @State private var drag: Drag?
@@ -18,6 +19,11 @@ struct SideView: View {
         case top
         case lowest
         case pass(Int, side: Double)
+        /// The middle of an orbit's ring.
+        case bar(Int)
+        /// The top of something to avoid, and the rest of it.
+        case tip(Avoided)
+        case block(Avoided)
     }
 
     private struct Drag {
@@ -36,7 +42,7 @@ struct SideView: View {
         GeometryReader { space in
             if let scene = SideScene(editor) {
                 let fit = drag?.fit ?? scene.fit(in: space.size)
-                SideCanvas(fit: fit, scene: scene, side: scene.isWall ? 1 : side, isSettingTop: drag?.grip == .top)
+                SideCanvas(fit: fit, scene: scene, side: scene.isWall ? 1 : side, isSettingTop: drag?.grip == .top, hovered: drag?.grip ?? hovered, saying: saying)
                     .animation(reduceMotion ? nil : .easeOut(duration: 0.3), value: fit)
                     .contentShape(.rect)
                     .gesture(dragging(scene, fit, space.size))
@@ -50,16 +56,28 @@ struct SideView: View {
         .focusEffectDisabled()
         .focused($isFocused)
         .onMoveCommand(perform: nudge)
-        .onDeleteCommand { editor.removeSelection() }
+        .onDeleteCommand { if editor.wire == nil, editor.thing == nil { editor.removeSelection() } else { editor.removeAvoided() } }
         .accessibilityElement()
         .accessibilityLabel("Side view")
     }
 
     private var pointer: PointerStyle {
         switch drag?.grip ?? hovered {
-        case .top, .lowest: .rowResize
-        case .pass: drag == nil ? .grabIdle : .grabActive
+        case .top, .lowest, .bar, .tip: .rowResize
+        case .pass where editor.mode == .orbit: .columnResize
+        case .block, .pass: drag == nil ? .grabIdle : .grabActive
         case nil: .default
+        }
+    }
+
+    /// What a drag has come to, beside what is being dragged.
+    private var saying: String? {
+        guard let drag, drag.moved else { return nil }
+        return switch drag.grip {
+        case .pass(let index, _) where editor.mode == .orbit: editor.much(ofRing: index)
+        case .bar(let index): editor.place(ofRing: index).map { "\(half($0.up)) up" + ($0.up <= editor.ringHeights.lowerBound + 0.01 ? ", the lowest" : "") }
+        case .tip: (editor.selectedThing?.height ?? editor.selectedWire?.height).map { "\(half($0)) tall" }
+        default: nil
         }
     }
 
@@ -70,12 +88,21 @@ struct SideView: View {
                     guard let grip = scene.grip(at: value.startLocation, fit, size) else { return }
                     drag = Drag(grip: grip, fit: fit, scene: scene)
                     isFocused = true
-                    if case .pass(let index, let side) = grip {
+                    switch grip {
+                    case .pass(let index, let side):
                         editor.selectPass(index)
                         self.side = side
+                    case .bar(let index): editor.selectPass(index)
+                    case .tip(let one), .block(let one):
+                        editor.choose(one)
+                        if let thing = editor.selectedThing { editor.take(at: thing.middle) }
+                    case .top, .lowest: break
                     }
                 }
                 guard let current = drag, value.translation != .zero else { return }
+                let over = value.translation.width / fit.scale, up = -value.translation.height / fit.scale
+                // A click with a small slip is still a click.
+                guard current.moved || hypot(value.translation.width, value.translation.height) > 2 else { return }
                 let out = current.fit.out(value.location.x, size), height = current.fit.height(value.location.y, size) - scene.base
                 switch current.grip {
                 case .top:
@@ -84,6 +111,23 @@ struct SideView: View {
                 case .lowest:
                     drag?.moved = true
                     editor.setLowest(height)
+                case .pass(let index, let side) where scene.isOrbit:
+                    drag?.moved = true
+                    editor.setRing(index, out: current.scene.passes[index].out + over * side)
+                case .bar(let index):
+                    drag?.moved = true
+                    editor.setRing(index, up: min(max(current.scene.passes[index].height, scene.heights.lowerBound), scene.heights.upperBound) + up)
+                case .tip(let one):
+                    guard let tall = current.scene.blocks.first(where: { $0.id == one })?.tall else { return }
+                    drag?.moved = true
+                    switch one {
+                    case .thing(let id): editor.changeThing(id) { $0.height = ((tall + up) * 2).rounded() / 2 }
+                    case .wire(let id): editor.change { $0.setHeight(min(max(((tall + up) * 2).rounded() / 2, FlightPlan.wireHeights.lowerBound), FlightPlan.wireHeights.upperBound), of: id) }
+                    }
+                case .block(let one):
+                    guard case .thing(let id) = one, let middle = current.scene.blocks.first(where: { $0.id == one })?.place else { return }
+                    drag?.moved = true
+                    _ = editor.move(.thing(id), to: LocalFrame(origin: middle).coordinate(scene.right * over))
                 case .pass(let index, let side):
                     let pass = current.scene.passes[index], canTilt = editor.canTilt(index)
                     guard let way = current.way ?? (canTilt ? way(value.translation, side: side, tilt: pass.tilt) : .distance) else { return }
@@ -93,8 +137,7 @@ struct SideView: View {
                     // Taken hold of where it flies, which a slope can lift from where it was set.
                     let up = height - pass.aim - (current.scene.flown(pass, side) - pass.height)
                     switch way {
-                    case .tilt: editor.setTilt(-atan2(up, max(reach, 0.1)) * 180 / .pi, ofPass: index)
-                    case .distance where scene.isOrbit: editor.setDistance(hypot(reach, up), ofRing: index)
+                    case .tilt: editor.setTilt(-atan2(up, max(reach, 0.1)) * 180 / .pi)
                     // The outside of the subject, which is not what a tower's top ring looks at.
                     case .distance: editor.setReach(out * side - scene.half)
                     }
@@ -122,19 +165,29 @@ struct SideView: View {
         return abs(out * cos(angle) + up * sin(angle)) > abs(up * cos(angle) - out * sin(angle)) ? .distance : .tilt
     }
 
-    /// Orbit's rings each have their own tilt. A tower's or facade's share one, so there up and
+    /// Orbit's rings each go where they are put. A tower's or facade's share one tilt, so there up and
     /// down picks another.
     private func nudge(_ direction: MoveCommandDirection) {
-        guard let index = editor.selection, editor.passes.indices.contains(index) else { return }
-        let pass = editor.passes[index], isOrbit = editor.plan?.route.subject is Orbit
+        let isOrbit = editor.plan?.route.subject is Orbit
+        if let thing = editor.selectedThing {
+            switch direction {
+            case .up, .down: editor.changeThing(thing.id) { $0.height += direction == .up ? 1 : -1 }
+            default:
+                let turn = editor.facing * .pi / 180, way = isOrbit ? Point(sin(turn), cos(turn)) : Point(1, 0)
+                editor.take(at: thing.middle)
+                _ = editor.move(.thing(thing.id), to: LocalFrame(origin: thing.middle).coordinate(way * (direction == .right ? 1 : -1)))
+            }
+            return editor.commit()
+        }
+        guard editor.wire == nil, let index = editor.selection, editor.passes.indices.contains(index) else { return }
         switch direction {
-        case .up where isOrbit: editor.setTilt(pass.tilt - 1, ofPass: index)
-        case .down where isOrbit: editor.setTilt(pass.tilt + 1, ofPass: index)
+        case .up where isOrbit: editor.setRing(index, up: (editor.place(ofRing: index)?.up ?? 0) + 1)
+        case .down where isOrbit: editor.setRing(index, up: (editor.place(ofRing: index)?.up ?? 0) - 1)
         case .up, .down:
             editor.selectPass(min(max(index + (direction == .up ? 1 : -1), 0), editor.passes.count - 1))
             return
-        case .right where isOrbit: editor.setDistance(pass.distance + 1, ofRing: index)
-        case .left where isOrbit: editor.setDistance(pass.distance - 1, ofRing: index)
+        case .right where isOrbit: editor.setRing(index, out: editor.passes[index].out + 1)
+        case .left where isOrbit: editor.setRing(index, out: editor.passes[index].out - 1)
         case .left, .right: editor.setReach(editor.passes[0].reach + (direction == .right ? 1 : -1))
         @unknown default: return
         }
@@ -142,8 +195,7 @@ struct SideView: View {
     }
 }
 
-/// What the side view shows: a cut west to east through the middle of a subject with rings, or
-/// straight out from the middle of a wall.
+/// What the side view shows: a cut through the middle of a subject with rings, or straight out from the middle of a wall.
 private struct SideScene {
     let subject: any Subject
     let passes: [PassShape]
@@ -156,8 +208,29 @@ private struct SideScene {
     let closeUps: [[(out: Double, height: Double)]]
     /// Where the drone is under the pointer or in Play: metres out, and height in the same datum as `ground`.
     let drone: (out: Double, height: Double)?
-    /// Power lines that go through this cut: metres out to each side of one, and the heights of the ground and of its top.
-    let wires: [(from: Double, to: Double, ground: Double, top: Double)]
+    /// Something to avoid: metres out to each side of it, and the heights of the ground and of its top.
+    struct Block {
+        let id: Avoided
+        let from, to: Double
+        let ground, top: Double
+        /// Above the ground.
+        let tall: Double
+        /// Whether the cut goes through it. Otherwise it is beside that.
+        let isCut: Bool
+        /// The middle of a tree or a building.
+        var place: Coordinate?
+    }
+    let blocks: [Block]
+    /// Which of them are round.
+    let trees: Set<Thing.ID>
+    /// The selected one.
+    let avoided: Avoided?
+    /// The way the cut goes, to the right, and which bearing that is.
+    let right: Point
+    let facing: Double
+    /// An orbit's rings as they are flown: metres to the right, and heights in the same datum as `ground`. And how high each is at both ends and half way between.
+    let rings: [[(out: Double, height: Double)]]
+    let ends: [(left: Double, right: Double, middle: Double)?]
     let limits: Limits
     /// Heights a pass may fly at, above the ground under it.
     let heights: ClosedRange<Double>
@@ -176,67 +249,97 @@ private struct SideScene {
         guard let plan = editor.plan, let subject = plan.route.subject, let grid = editor.ground else { return nil }
         self.subject = subject
         self.grid = grid
+        facing = subject is Orbit ? editor.facing : 90
+        let right = Point(sin(facing * .pi / 180), cos(facing * .pi / 180))
+        self.right = right
         (half, lowest) = switch plan.route {
         case .orbit(let orbit): (orbit.size, nil)
         case .tower(let tower): (tower.size, tower.lowest)
         case .facade(let facade): (0, facade.lowest)
-        case .survey, .points: (0, nil)
+        case .survey, .points, .paths: (0, nil)
         }
-        guard let base = grid.ground(at: Self.place(0, by: subject)) else { return nil }
+        guard let base = grid.ground(at: Self.place(0, by: subject, right)) else { return nil }
         self.base = base
         passes = plan.passes
         limits = plan.limits
         shown = Set(editor.path?.samples.compactMap(\.pass) ?? [])
-        let rings = passes.count, close = shown.filter { $0 >= rings }.sorted(), middle = LocalFrame(origin: Self.place(0, by: subject))
+        let count = passes.count, close = shown.filter { $0 >= count }.sorted(), middle = LocalFrame(origin: Self.place(0, by: subject, right))
+        /// How far to the right a place is, and how far behind the cut.
+        func across(_ p: Point) -> (out: Double, off: Double) { (p.x * right.x + p.y * right.y, p.y * right.x - p.x * right.y) }
+        func point(_ place: MKMapPoint) -> Point? {
+            (try? Coordinate(latitude: place.coordinate.latitude, longitude: place.coordinate.longitude)).map(middle.point)
+        }
         closeUps = close.map { pass in
-            let line = editor.path!.samples.filter { $0.pass == pass }.compactMap { here in
-                (try? Coordinate(latitude: here.place.coordinate.latitude, longitude: here.place.coordinate.longitude)).map { (point: middle.point($0), height: here.height) }
-            }
+            let line = editor.path!.samples.filter { $0.pass == pass }.compactMap { here in point(here.place).map { (at: across($0), height: here.height) } }
             return zip(line, line.dropFirst()).compactMap { a, b in
-                guard (a.point.y < 0) != (b.point.y < 0) else { return nil }
-                let t = a.point.y / (a.point.y - b.point.y)
-                return (a.point.x + (b.point.x - a.point.x) * t, a.height + (b.height - a.height) * t)
+                guard (a.at.off < 0) != (b.at.off < 0) else { return nil }
+                let t = a.at.off / (a.at.off - b.at.off)
+                return (a.at.out + (b.at.out - a.at.out) * t, a.height + (b.height - a.height) * t)
             }
         }
-        selection = close.isEmpty ? editor.selection : nil
+        var rings = [[(out: Double, height: Double)]](repeating: [], count: subject is Orbit ? passes.count : 0), ends = [(left: Double, right: Double, middle: Double)?](repeating: nil, count: rings.count)
+        for index in rings.indices {
+            let samples = editor.paths.flatMap(\.samples).filter { $0.pass == index }
+            var line: [(at: (out: Double, off: Double), height: Double)] = []
+            for here in samples { if let p = point(here.place) { line.append((across(p), here.height)) } }
+            guard let left = line.min(by: { $0.at.out < $1.at.out }), let far = line.max(by: { $0.at.out < $1.at.out }), let near = line.min(by: { $0.at.off < $1.at.off }) else { continue }
+            rings[index] = line.map { ($0.at.out, $0.height) }
+            ends[index] = (left.height, far.height, near.height)
+        }
+        (self.rings, self.ends) = (rings, ends)
+        selection = close.isEmpty && editor.wire == nil && editor.thing == nil ? editor.selection : nil
+        avoided = editor.avoided
         closed = Set(editor.paths.flatMap(\.samples).filter(\.isInZone).compactMap(\.pass))
         drone = editor.cursor.flatMap { cursor in editor.path?.sample(at: cursor) }.flatMap { here in
             guard let place = try? Coordinate(latitude: here.place.coordinate.latitude, longitude: here.place.coordinate.longitude) else { return nil }
             if let facade = subject as? Facade { return (facade.position(of: place).out, here.height) }
-            return (LocalFrame(origin: Self.place(0, by: subject)).point(place).x, here.height)
+            return (across(middle.point(place)).out, here.height)
         }
         heights = plan.limits.passHeights(over: grid.source)
-        wires = editor.wires.filter { !$0.isGone }.flatMap { wire in
+        trees = Set(plan.things.filter { $0.kind == .tree }.map(\.id))
+        func ground(_ out: Double) -> Double? { grid.ground(at: Self.place(out, by: subject, right)) }
+        let things = plan.things.compactMap { thing -> Block? in
+            let edge = thing.outline.map { place -> (out: Double, off: Double) in
+                if let facade = subject as? Facade { let here = facade.position(of: place); return (here.out, here.along - facade.length / 2) }
+                return across(middle.point(place))
+            }
+            guard let foot = grid.ground(at: thing.middle), let from = edge.map(\.out).min(), let to = edge.map(\.out).max() else { return nil }
+            return Block(id: .thing(thing.id), from: from, to: to, ground: foot, top: foot + thing.height, tall: thing.height,
+                         isCut: edge.contains { $0.off >= 0 } && edge.contains { $0.off <= 0 }, place: thing.middle)
+        }
+        blocks = things + editor.wires.filter { !$0.isGone }.flatMap { wire in
             // How far each corner is from the cut, and how far out along it.
             let line = wire.line.path.map { place -> (off: Double, out: Double) in
                 if let facade = subject as? Facade { let here = facade.position(of: place); return (here.along - facade.length / 2, here.out) }
-                let here = middle.point(place)
-                return (here.y, here.x)
+                let here = across(middle.point(place))
+                return (here.off, here.out)
             }
-            return zip(line, line.dropFirst()).compactMap { a, b -> (from: Double, to: Double, ground: Double, top: Double)? in
+            return zip(line, line.dropFirst()).compactMap { a, b -> Block? in
                 guard (a.off < 0) != (b.off < 0) else { return nil }
-                let out = a.out + (b.out - a.out) * a.off / (a.off - b.off), ground = grid.ground(at: Self.place(out, by: subject))
+                let out = a.out + (b.out - a.out) * a.off / (a.off - b.off)
                 // Wider when it goes through at an angle.
                 let half = wire.line.reach * min(hypot(b.off - a.off, b.out - a.out) / abs(b.off - a.off), 4)
-                return ground.map { (out - half, out + half, $0, $0 + wire.height) }
+                return ground(out).map { Block(id: .wire(wire.id), from: out - half, to: out + half, ground: $0, top: $0 + wire.height, tall: wire.height, isCut: true) }
             }
         }
     }
 
-    private static func place(_ out: Double, by subject: any Subject) -> Coordinate {
+    private static func place(_ out: Double, by subject: any Subject, _ right: Point) -> Coordinate {
         switch subject {
         case let facade as Facade: return facade.place(along: facade.length / 2, out: out)
         case let tower as Tower: return LocalFrame(origin: tower.centre).coordinate(Point(out, 0))
-        default: return LocalFrame(origin: (subject as! Orbit).centre).coordinate(Point(out, 0))
+        default: return LocalFrame(origin: (subject as! Orbit).centre).coordinate(right * out)
         }
     }
 
     /// Ground this far out from the middle.
-    func ground(_ out: Double) -> Double { grid.ground(at: Self.place(out, by: subject)) ?? base }
+    func ground(_ out: Double) -> Double { grid.ground(at: Self.place(out, by: subject, right)) ?? base }
 
     /// Where a pass flies on one side, above the ground at the middle, after bending for a slope.
     func flown(_ pass: PassShape, _ side: Double) -> Double {
         guard pass.height <= heights.upperBound else { return pass.height }
+        // An orbit's rings go over things as well, once that has been worked out.
+        if isOrbit, let index = passes.firstIndex(where: { $0.out == pass.out && $0.height == pass.height }), let end = ends[index] { return (side < 0 ? end.left : end.right) - base }
         let rise = ground(side * pass.out) - base
         return min(max(pass.height, heights.lowerBound + rise), heights.upperBound + rise)
     }
@@ -253,7 +356,8 @@ private struct SideScene {
     /// Shows every pass and the ground under it.
     func fit(in size: CGSize) -> SideCanvas.Fit {
         let widest = passes.map(\.out).max() ?? 0, orbitWidth = max(widest * 1.12, 30)
-        let highest = max(passes.flatMap { pass in sides(pass).map { flown(pass, $0) } }.max() ?? 0, subject.height)
+        let tops = rings.joined().map { $0.height - base } + blocks.filter { isOrbit && $0.isCut }.map { $0.top - base }
+        let highest = max(passes.flatMap { pass in sides(pass).map { flown(pass, $0) } }.max() ?? 0, subject.height, tops.max() ?? 0)
         let left = isWall ? 0 : isOrbit ? -orbitWidth : -widest, right = isOrbit ? orbitWidth : widest
         let low = min(ground(left), ground(right), base), drop = base - low
         let scale: Double, middle: Double, room: Double
@@ -281,6 +385,20 @@ private struct SideScene {
         return CGPoint(x: point.x + shift(pass), y: point.y)
     }
 
+    /// Where the selected ring of an orbit is pulled in and out. Clear of its middle, however small it is.
+    func grip(_ index: Int, _ side: Double, _ fit: SideCanvas.Fit, _ size: CGSize) -> CGPoint {
+        let end = end(of: passes[index], side, fit, size), middle = fit.point(0, base, size).x
+        return CGPoint(x: side < 0 ? min(end.x, middle - 38) : max(end.x, middle + 38), y: end.y)
+    }
+
+    /// Where it is pulled up and down: its middle, or beside that when the top of the subject is there too.
+    func bar(_ index: Int, _ fit: SideCanvas.Fit, _ size: CGSize) -> CGPoint {
+        let middle = fit.point(0, ends[index]?.middle ?? base + min(max(passes[index].height, heights.lowerBound), heights.upperBound), size)
+        return abs(middle.y - fit.point(top.out, top.height, size).y) < 24 ? CGPoint(x: middle.x - 22, y: middle.y) : middle
+    }
+
+    func tip(_ block: Block, _ fit: SideCanvas.Fit, _ size: CGSize) -> CGPoint { fit.point((block.from + block.to) / 2, block.top, size) }
+
     /// Where the top is taken hold of: a tower by its corner.
     var top: (out: Double, height: Double) { (isOrbit ? 0 : half, base + subject.height) }
 
@@ -288,10 +406,25 @@ private struct SideScene {
         var grips = [(SideView.Grip.top, fit.point(top.out, top.height, size))]
         if let lowest { grips.append((.lowest, CGPoint(x: SideCanvas.lowestX, y: fit.point(0, base + lowest, size).y))) }
         for index in order.reversed() {
-            for side in sides(passes[index]) { grips.append((.pass(index, side: side), end(of: passes[index], side, fit, size))) }
+            let isGripped = isOrbit && index == selection
+            for side in sides(passes[index]) { grips.append((.pass(index, side: side), isGripped ? grip(index, side, fit, size) : end(of: passes[index], side, fit, size))) }
+            if isGripped { grips.append((.bar(index), bar(index, fit, size))) }
         }
+        if let block = blocks.first(where: { $0.id == avoided }) { grips.append((.tip(block.id), tip(block, fit, size))) }
         let near = grips.map { ($0.0, hypot($0.1.x - point.x, $0.1.y - point.y)) }.min { $0.1 < $1.1 }
-        return near.flatMap { $0.1 < 13 ? $0.0 : nil }
+        if let near, near.1 < 13 { return near.0 }
+        // Anywhere along a ring, and anywhere on something to avoid.
+        if isOrbit {
+            let here = passes.indices.map { index -> (Int, Double) in
+                let left = end(of: passes[index], -1, fit, size), right = end(of: passes[index], 1, fit, size)
+                return (index, (left.x...max(right.x, left.x)).contains(point.x) ? abs(bar(index, fit, size).y - point.y) : 99)
+            }.min { $0.1 < $1.1 }
+            if let here, here.1 < 7 { return .bar(here.0) }
+        }
+        return blocks.filter(\.isCut).first { block in
+            let top = fit.point(block.from, block.top, size), foot = fit.point(block.to, block.ground, size)
+            return (top.x - 4...foot.x + 4).contains(point.x) && (top.y - 4...foot.y).contains(point.y)
+        }.map { .block($0.id) }
     }
 }
 
@@ -318,6 +451,9 @@ private struct SideCanvas: View, Animatable {
     let scene: SideScene
     let side: Double
     let isSettingTop: Bool
+    let hovered: SideView.Grip?
+    /// What a drag has come to.
+    let saying: String?
 
     nonisolated var animatableData: AnimatablePair<AnimatablePair<Double, Double>, Double> {
         get { AnimatablePair(AnimatablePair(fit.scale, fit.low), fit.middle) }
@@ -366,7 +502,8 @@ private struct SideCanvas: View, Animatable {
                 }
                 layer.fill(wedge, with: .color(.accentColor.opacity(0.14)))
             }
-            context.stroke(Path { $0.addLines([at(eye.x, eye.y), at(target.x, target.y)]) }, with: .color(.accentColor), lineWidth: 1)
+            // An orbit has rings to pull where this would go.
+            if !scene.isOrbit { context.stroke(Path { $0.addLines([at(eye.x, eye.y), at(target.x, target.y)]) }, with: .color(.accentColor), lineWidth: 1) }
         }
 
         context.fill(closed(ground, at: size.height), with: .color(.primary.opacity(0.13)))
@@ -376,15 +513,21 @@ private struct SideCanvas: View, Animatable {
             context.label(metres(height), .secondary, at: CGPoint(x: 10, y: line.y - 10))
         }
 
-        // The rings that share a distance sit on this arc.
-        if let orbit = scene.subject as? Orbit, let ring = zip(orbit.rings, scene.passes).first(where: { $0.0.spread == 1 })?.1 {
-            let arc = Path { $0.addArc(center: at(0, base + orbit.aim), radius: ring.distance * fit.scale, startAngle: .degrees(180), endAngle: .zero, clockwise: false) }
-            context.stroke(arc, with: .color(.secondary), style: StrokeStyle(lineWidth: 1, dash: [2, 4]))
+        if scene.isOrbit {
+            let names = ["North", "North-east", "East", "South-east", "South", "South-west", "West", "North-west"]
+            func name(_ bearing: Double) -> String { names[(Int((bearing / 45).rounded()) % 8 + 8) % 8] }
+            context.label(name(scene.facing + 180), .secondary, at: CGPoint(x: 10, y: size.height - 11))
+            context.label(name(scene.facing), .secondary, at: CGPoint(x: size.width - 10, y: size.height - 11), .trailing)
         }
 
-        for wire in scene.wires {
-            let top = at(wire.from, wire.top), foot = at(wire.to, wire.ground)
-            context.fill(Path(CGRect(x: top.x, y: top.y, width: max(foot.x - top.x, 2), height: foot.y - top.y)), with: .color(.yellow.opacity(0.7)))
+        for block in scene.blocks {
+            let top = at(block.from, block.top), foot = at(block.to, block.ground), box = CGRect(x: top.x, y: top.y, width: max(foot.x - top.x, 2), height: max(foot.y - top.y, 1))
+            var isTree = false
+            if case .thing(let id) = block.id { isTree = scene.trees.contains(id) }
+            let round = isTree ? min(box.width, box.height) / 2 : 0, isUnder = block.id == scene.avoided || hovered == .block(block.id) || hovered == .tip(block.id)
+            let shape = Path(roundedRect: box, cornerRadii: RectangleCornerRadii(topLeading: round, topTrailing: round))
+            context.fill(shape, with: .color(.yellow.opacity(block.isCut ? 0.6 : 0.2)))
+            if isUnder { context.stroke(shape, with: .color(.yellow), lineWidth: 2) }
         }
 
         // A wall stands for whatever is behind it, so it goes to the edge of the view.
@@ -409,6 +552,12 @@ private struct SideCanvas: View, Animatable {
         }
         if let drone = scene.drone { context.dot(at(drone.out, drone.height), 5.5, .accentColor, .white) }
 
+        if let block = scene.blocks.first(where: { $0.id == scene.avoided }) {
+            let tip = scene.tip(block, fit, size)
+            context.grip(tip, isUpright: true, isUnder: hovered == .tip(block.id), .yellow, .black)
+            if case .tip = hovered, let saying { context.tag(saying, at: CGPoint(x: tip.x, y: tip.y - 28), size) }
+        }
+
         let top = at(scene.top.out, scene.top.height)
         context.dot(top, 4.5, paper, .primary)
         if scene.isOrbit {
@@ -431,6 +580,10 @@ private struct SideCanvas: View, Animatable {
             let isOther = pass.kind.look != chosen || !scene.shown.isEmpty && !scene.shown.contains(index)
             let ink = pass.height > scene.heights.upperBound || scene.closed.contains(index) ? Color.red : isOther ? .secondary : .accentColor
             let ends = scene.sides(pass).map { scene.end(of: pass, $0, fit, size) }
+            if scene.isOrbit {
+                draw(index, ends, ink, isSelected, size, paper, in: context)
+                continue
+            }
             if ends.count > 1 {
                 context.stroke(Path { $0.addLines(ends) }, with: .color(ink.opacity(isSelected ? 1 : 0.55)), lineWidth: isSelected ? 2 : 1)
             }
@@ -441,14 +594,26 @@ private struct SideCanvas: View, Animatable {
                 context.label("\(index + 1)", isSelected ? .white : .primary, at: end, .center)
             }
             guard isSelected, let end = side > 0 ? ends.last : ends.first else { continue }
-            let height = metres(scene.flown(pass, side))
-            if !scene.isOrbit {
-                context.label(height, at: CGPoint(x: end.x - side * 14, y: end.y - 10), side > 0 ? .trailing : .leading)
-            } else if (50...(size.width - 50)).contains(end.x) {
-                context.label(height, at: CGPoint(x: end.x + side * 14, y: end.y), side > 0 ? .leading : .trailing)
-            } else {
-                context.label(height, at: CGPoint(x: end.x, y: end.y - 18), .center)
-            }
+            context.label(metres(scene.flown(pass, side)), at: CGPoint(x: end.x - side * 14, y: end.y - 10), side > 0 ? .trailing : .leading)
+        }
+    }
+
+    /// One of an orbit's rings, edge on, as high as it is flown all the way round.
+    private func draw(_ index: Int, _ ends: [CGPoint], _ ink: Color, _ isSelected: Bool, _ size: CGSize, _ paper: Color, in context: GraphicsContext) {
+        let line = scene.rings[index].map { fit.point($0.out, $0.height, size) }, isUnder = switch hovered { case .pass(index, _), .bar(index): true; default: false }
+        context.stroke(Path { $0.addLines(line.isEmpty ? ends : line + line.prefix(1)) }, with: .color(ink.opacity(isSelected || isUnder ? 1 : 0.55)),
+                       style: StrokeStyle(lineWidth: isSelected || isUnder ? 2.25 : 1.25, lineJoin: .round))
+        // Numbers sit over the left end, where the camera's view doesn't cover them.
+        let above = isSelected ? 19.0 : 13
+        context.label("\(index + 1)", isSelected || isUnder ? .primary : .secondary, at: CGPoint(x: min(max(ends[0].x, 10), size.width - 10), y: ends[0].y - above), .center)
+        guard isSelected else { return ends.forEach { context.dot($0, isUnder ? 5 : 3.5, paper, ink) } }
+        let grips = [-1.0, 1].map { scene.grip(index, $0, fit, size) }, bar = scene.bar(index, fit, size)
+        for (end, grip) in zip(ends, grips) where abs(end.x - grip.x) > 1 { context.stroke(Path { $0.addLines([end, grip]) }, with: .color(ink), style: StrokeStyle(lineWidth: 1, dash: [2, 3])) }
+        for (side, grip) in zip([-1.0, 1], grips) { context.grip(grip, isUpright: false, isUnder: hovered == .pass(index, side: side), ink, .white) }
+        context.grip(bar, isUpright: true, isUnder: hovered == .bar(index), ink, .white)
+        guard let saying else { return }
+        if case .bar = hovered { context.tag(saying, at: CGPoint(x: bar.x, y: bar.y - 28), size) } else if case .pass(_, let side) = hovered {
+            context.tag(saying, at: CGPoint(x: grips[side < 0 ? 0 : 1].x, y: grips[side < 0 ? 0 : 1].y - 26), size)
         }
     }
 }
@@ -458,6 +623,30 @@ private extension GraphicsContext {
         let circle = Path(ellipseIn: CGRect(x: centre.x - radius, y: centre.y - radius, width: radius * 2, height: radius * 2))
         self.fill(circle, with: .color(fill))
         stroke(circle, with: .color(edge), lineWidth: 1.5)
+    }
+
+    /// A handle with arrows for the way it goes.
+    func grip(_ centre: CGPoint, isUpright: Bool, isUnder: Bool, _ fill: Color, _ arrow: Color) {
+        let wide = isUpright ? 9.0 : 14, tall = isUpright ? 14.0 : 9
+        let box = Path(roundedRect: CGRect(x: centre.x - wide, y: centre.y - tall, width: wide * 2, height: tall * 2), cornerRadius: 9)
+        self.fill(box, with: .color(isUnder ? .primary : fill))
+        stroke(box, with: .color(Color(nsColor: .windowBackgroundColor)), lineWidth: 1.75)
+        let arrows = Path { path in
+            for side in [-1.0, 1] {
+                path.addLines([(5.0, -3.2), (8.6, 0), (5, 3.2)].map { along, across in
+                    isUpright ? CGPoint(x: centre.x + across, y: centre.y + side * along) : CGPoint(x: centre.x + side * along, y: centre.y + across)
+                })
+            }
+        }
+        stroke(arrows, with: .color(isUnder ? Color(nsColor: .windowBackgroundColor) : arrow), style: StrokeStyle(lineWidth: 1.6, lineCap: .round, lineJoin: .round))
+    }
+
+    /// Words on paper, kept inside the view.
+    func tag(_ text: String, at place: CGPoint, _ size: CGSize) {
+        let text = resolve(Text(text).font(.system(size: 12)).monospacedDigit()), wide = text.measure(in: size)
+        let middle = CGPoint(x: min(max(place.x, wide.width / 2 + 12), size.width - wide.width / 2 - 12), y: min(max(place.y, 14), size.height - 14))
+        self.fill(Path(roundedRect: CGRect(x: middle.x - wide.width / 2 - 6, y: middle.y - 10, width: wide.width + 12, height: 20), cornerRadius: 6), with: .color(Color(nsColor: .windowBackgroundColor)))
+        draw(text, at: middle)
     }
 
     func label(_ text: String, _ colour: Color = .primary, at point: CGPoint, _ anchor: UnitPoint = .leading) {

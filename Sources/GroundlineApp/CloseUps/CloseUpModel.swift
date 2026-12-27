@@ -60,7 +60,7 @@ final class CloseUpModel {
 
     init(_ editor: PlanEditor) {
         self.editor = editor
-        if editor.ground?.site != nil, editor.closeUps == nil { editor.setCloseUps(true) }
+        if orbit != nil, editor.ground?.site != nil, editor.closeUps == nil { editor.setCloseUps(true) }
         Task {
             await editor.settle()
             showBest()
@@ -305,15 +305,23 @@ final class CloseUpModel {
 
     // MARK: LiDAR
 
+    /// What the survey is around: the building, or the middle of a custom flight's paths.
+    private var middle: Coordinate? { orbit?.centre ?? editor.plan.map(PlanEditor.middle) }
+
     /// How far each way the area for ELVIS and what is kept of its file go, in metres. Take-off has to be inside it too.
-    private var reach: Double { min(max((editor.passes.map(\.out).max() ?? 0) + 30, 120), 250) }
+    private var reach: Double {
+        let frame = middle.map(LocalFrame.init), out = editor.passes.map(\.out).max() ?? editor.plan?.places.compactMap { frame?.point($0).length }.max() ?? 0
+        return min(max(out + 30, 120), 250)
+    }
+
+    static let ordering = "In ELVIS, press Order Data, then Load File, and choose the area. Search, tick the newest Point Clouds, and it emails you a link to a file, often several GB."
 
     /// Puts the area in Downloads and opens the government's LiDAR site, which asks for it.
     func orderLiDAR() {
-        guard let orbit, let plan = editor.plan else { return }
+        guard let middle, let plan = editor.plan else { return }
         let name = "\(plan.name) area.json".replacing("/", with: "-").replacing(":", with: "-")
         do {
-            try AreaFile.data(around: orbit.centre, reach: reach + 30).write(to: .downloadsDirectory.appending(path: name))
+            try AreaFile.data(around: middle, reach: reach + 30).write(to: .downloadsDirectory.appending(path: name))
             savedArea = name
             problem = nil
             NSWorkspace.shared.open(URL(string: "https://elevation.fsdf.org.au/")!)
@@ -332,10 +340,10 @@ final class CloseUpModel {
     }
 
     private func read(_ places: [URL]) {
-        guard let orbit else { return }
+        guard let middle else { return }
         let reach = reach
         find(.reading(0)) { tell in
-            try await SiteModel.lidar(places, around: orbit.centre, reach: reach) { tell(.reading($0)) }
+            try await SiteModel.lidar(places, around: middle, reach: reach) { tell(.reading($0)) }
         }
     }
 
@@ -374,7 +382,7 @@ final class CloseUpModel {
                 let site = try await work { step in Task { @MainActor in self.take(step, from: turn) } }
                 try Task.checkCancellation()
                 editor.setSite(site)
-                if editor.closeUps == nil { editor.setCloseUps(true) }
+                if orbit != nil, editor.closeUps == nil { editor.setCloseUps(true) }
                 if let nearest = distances?.lowerBound, let distance = editor.closeUps?.distance, distance < nearest { editor.changeCloseUps { $0.distance = nearest } }
                 await editor.settle()
                 showBest()

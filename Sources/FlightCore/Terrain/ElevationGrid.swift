@@ -18,8 +18,8 @@ public struct ElevationGrid: Sendable {
     public var site: SiteModel?
     /// Power lines over it, from maps.
     public var lines: [PowerLine] = []
-    /// The same with the pilot's own and what they changed, around the plan this was last fitted to.
-    private(set) var wires = WireRoom()
+    /// The same with what the pilot changed and put there, around the plan this was last fitted to.
+    private(set) var marked = MarkedRoom()
     /// How far the site's heights are below these.
     private var lift = 0.0
     /// Whether the ground comes from the site's own survey.
@@ -50,15 +50,15 @@ public struct ElevationGrid: Sendable {
 
     public var isComplete: Bool { !heights.contains(where: \.isNaN) }
 
-    /// The same with the power lines around a plan, and with the ground from the site's survey when that reaches everywhere the plan goes. It is far more exact than either
-    /// national source, so rings can go lower. Only for a flight around one building: the two sources don't quite meet at the survey's edge.
+    /// The same with the power lines around a plan and what the pilot put there, and with the ground from the site's survey when that reaches everywhere the plan goes. It is far more exact than either
+    /// national source, so rings can go lower. Only for a flight close around something: the two sources don't quite meet at the survey's edge.
     public func fitted(to plan: FlightPlan) -> ElevationGrid {
         var fitted = self
         fitted.isSurveyed = false
         let wires = plan.wires(on: lines), places = [plan.takeOff] + plan.places, home = LocalFrame(origin: plan.takeOff)
         // Only radar heights are far enough out to matter here.
-        fitted.wires = WireRoom(wires, around: places, in: home, margin: base == .radar30m ? base.margin : 0) { fitted.ground(at: home.coordinate($0)) }
-        guard let site, case .orbit = plan.route else { return fitted }
+        fitted.marked = MarkedRoom(wires, plan.things, around: places, in: home, margin: base == .radar30m ? base.margin : 0) { fitted.ground(at: home.coordinate($0)) }
+        guard let site, plan.route.goesClose else { return fitted }
         let frame = LocalFrame(origin: site.origin), step = max(site.side / 24, 1)
         let gaps = stride(from: 0, to: site.side, by: step).flatMap { row in
             stride(from: 0, to: site.side, by: step).compactMap { column -> Double? in
@@ -69,7 +69,7 @@ public struct ElevationGrid: Sendable {
         guard !gaps.isEmpty else { return fitted }
         fitted.lift = gaps[gaps.count / 2]
         fitted.isSurveyed = places.allSatisfy { site.isKnown(at: frame.point($0)) }
-        fitted.site!.wires = WireRoom(wires, around: places, in: frame) { site.ground(at: $0) }
+        fitted.site!.marked = MarkedRoom(wires, plan.things, around: places, in: frame) { site.ground(at: $0) }
         return fitted
     }
 
@@ -85,10 +85,26 @@ public struct ElevationGrid: Sendable {
     }
 
     /// Whether there is a power line anywhere near the plan this was last fitted to.
-    public var hasWires: Bool { !wires.isEmpty }
+    public var hasWires: Bool { marked.hasWires }
 
-    /// How high a power line right over or under a place is, in the same heights as the ground.
-    public func wire(at c: Coordinate, for plan: FlightPlan) -> Double? { wires.top(at: LocalFrame(origin: plan.takeOff).point(c)) }
+    /// How high a power line, or something the pilot put on the map, right over or under a place is, in the same heights as the ground.
+    public func marked(at c: Coordinate, for plan: FlightPlan) -> Double? { marked.top(at: LocalFrame(origin: plan.takeOff).point(c)) }
+
+    /// The top of whatever the site's survey saw, or the pilot put, at a place, in the same heights as the ground. Nil where nothing is known to stand.
+    public func top(at c: Coordinate, for plan: FlightPlan) -> Double? {
+        let seen = isSurveyed ? site.flatMap { site in site.height(at: LocalFrame(origin: site.origin).point(c)).map { $0 + lift } } : nil
+        return [seen, marked(at: c, for: plan)].compactMap(\.self).max()
+    }
+
+    /// The nearest thing closer than this to a drone some metres above the ground.
+    public func neighbour(of place: Coordinate, up: Double, within metres: Double, on plan: FlightPlan) -> SiteModel.Neighbour? {
+        guard isSurveyed, let site else {
+            return ground(at: place).flatMap { marked.neighbour(of: LocalFrame(origin: plan.takeOff).point(place), up: $0 + up, within: metres) }
+        }
+        let point = LocalFrame(origin: site.origin).point(place)
+        guard let aircraft = try? plan.camera().0, let ground = site.ground(at: point) else { return nil }
+        return site.neighbour(of: point, height: ground + up, within: metres, keeping: aircraft.clearance(from: site))
+    }
 
     /// Ground height by bilinear interpolation, or nil outside the data.
     public func ground(at c: Coordinate) -> Double? {
@@ -112,6 +128,11 @@ public struct ElevationGrid: Sendable {
             return [(-200.0, -200.0), (200, -200), (200, 200), (-200, 200)].allSatisfy { ground(at: frame.coordinate(Point($0.0, $0.1))) != nil }
         }
     }
+}
+
+private extension Route {
+    /// Whether what stands on the site matters, and not only the ground.
+    var goesClose: Bool { switch self { case .orbit, .paths: true; case .survey, .tower, .facade, .points: false } }
 }
 
 extension ElevationGrid: Codable {

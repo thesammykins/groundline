@@ -15,8 +15,9 @@ struct PlanSettings: View {
     let send: (PlannerView.Sending) -> Void
     let addFootage: () -> Void
     let showCloseUps: () -> Void
-    /// How much of a model for them is made.
-    let making: Double?
+    /// Finds out what stands there, for close-ups or a custom flight's paths.
+    let closeUps: CloseUpModel?
+    let addLiDAR: ((CloseUpModel) -> Void) -> Void
     /// The drone new plans start with.
     @AppStorage("aircraft") private var lastAircraftID = "mini5pro"
     @State private var showsMore = false
@@ -24,31 +25,44 @@ struct PlanSettings: View {
     var body: some View {
         VStack(spacing: 0) {
             if let plan = editor.plan {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 12) {
-                        if let newWire = editor.newWire { Text("Click where the power line \(newWire.isEmpty ? "starts" : "ends").").frame(maxWidth: .infinity, alignment: .leading) } else if let wire = editor.selectedWire { self.wire(wire) } else {
-                        camera(plan)
-                        shape(plan.route)
-                        if let detail = editor.detail { self.detail(detail) }
-                        if editor.mode == .orbit {
-                            HStack {
-                                Text("Close-ups").foregroundStyle(.secondary)
-                                Spacer()
-                                Button(making.map { "Making Model, \(percent($0))" } ?? editor.closeUps.map { "\(metres($0.distance)) Away" } ?? "Add") { showCloseUps() }.monospacedDigit()
+                ScrollViewReader { scroll in
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 12) {
+                            if let prompt = editor.prompt { adding(prompt) } else {
+                                if case .paths(let route) = plan.route { PathSettings(editor: editor, route: route) }
+                                camera(plan)
+                                if case .orbit(let orbit) = plan.route { rings(orbit) }
+                                avoided(plan).id("Avoid")
+                                if editor.mode == .orbit {
+                                    HStack {
+                                        Text("Close-ups").foregroundStyle(.secondary)
+                                        Spacer()
+                                        Button(making.map { "Making Model, \(percent($0))" } ?? editor.closeUps.map { "\(metres($0.distance)) Away" } ?? "Add") { showCloseUps() }.monospacedDigit()
+                                    }
+                                }
+                                shape(plan.route)
+                                if let detail = editor.detail { self.detail(detail) }
+                                if editor.mode == .paths { survey }
+                                Button(showsMore ? "Fewer Settings" : "More Settings") { showsMore.toggle() }
+                                    .buttonStyle(.plain)
+                                    .foregroundStyle(.secondary)
+                                if showsMore {
+                                    more(plan.route)
+                                    limits(plan.limits)
+                                }
                             }
                         }
-                        Button(showsMore ? "Fewer Settings" : "More Settings") { showsMore.toggle() }
-                            .buttonStyle(.plain)
-                            .foregroundStyle(.secondary)
-                        if showsMore {
-                            more(plan.route)
-                            limits(plan.limits)
-                        }
-                        }
+                        .besideScrollBar()
                     }
-                    .besideScrollBar()
+                    .scrollBounceBehavior(.basedOnSize)
+                    // Another kind of plan starts at the top.
+                    .id(editor.mode)
+                    .onChange(of: editor.avoided) { _, one in
+                        guard one != nil else { return }
+                        // Once a new one's row is there. At the top, what is said below can grow without covering it.
+                        Task { withAnimation { scroll.scrollTo("Avoid", anchor: .top) } }
+                    }
                 }
-                .scrollBounceBehavior(.basedOnSize)
                 // Never scrolls away, so why a plan is blocked is always in sight.
                 VStack(alignment: .leading, spacing: 12) { results(plan) }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -61,24 +75,102 @@ struct PlanSettings: View {
         .onChange(of: editor.plan?.aircraftID) { _, id in if let id { lastAircraftID = id } }
     }
 
-    // MARK: A power line
+    // MARK: On the map
+
+    /// What to click for whatever is being added.
+    @ViewBuilder private func adding(_ prompt: String) -> some View {
+        Text(prompt).frame(maxWidth: .infinity, alignment: .leading)
+        HStack(spacing: 8) {
+            if editor.canFinishAdding { wide(Button { editor.finishAdding() } label: { filling("Done") }.buttonStyle(.borderedProminent)) }
+            wide(Button { editor.stopAdding() } label: { filling("Cancel") }.keyboardShortcut(.cancelAction))
+        }
+    }
+
+    @ViewBuilder private func rings(_ orbit: Orbit) -> some View {
+        VStack(spacing: 2) {
+            SizeHeader(name: "Rings", first: "Out", second: "Up")
+            ForEach(editor.passes.indices.prefix(orbit.rings.count), id: \.self) { index in
+                let place = editor.place(ofRing: index)
+                SizeRow(name: "\(index + 1)", isSelected: index == editor.selection && editor.avoided == nil,
+                        first: place.map { place in .init(name: "Out", value: place.out) { out in editor.setRing(index, out: out); editor.commit() } },
+                        second: place.map { place in .init(name: "Up", value: place.up) { up in editor.setRing(index, up: up); editor.commit() } }) { editor.selectPass(index) }
+            }
+        }
+        if editor.avoided == nil {
+            HStack(spacing: 8) {
+                Button { editor.removeSelection() } label: { filling("Remove") }.disabled(!editor.canRemoveSelection)
+                Button { editor.addRing() } label: { filling("Add Ring") }.disabled(orbit.rings.count > 6)
+            }
+            .controlSize(.regular)
+        }
+    }
+
+    /// Trees and buildings the pilot put on the map, with the power lines they drew, changed or clicked.
+    @ViewBuilder private func avoided(_ plan: FlightPlan) -> some View {
+        let wires = editor.wires.filter { $0.id == editor.wire || !$0.isGone && ($0.line.isDrawn || $0.isSet) }
+        if !plan.things.isEmpty || !wires.isEmpty {
+            VStack(alignment: .leading, spacing: 12) {
+                VStack(spacing: 2) {
+                    SizeHeader(name: "Avoid", first: "Wide", second: "Tall")
+                    ForEach(plan.things) { thing in
+                        SizeRow(name: name(of: thing, in: plan), isSelected: thing.id == editor.thing,
+                                first: .init(name: "Width", value: thing.width) { width in editor.changeThing(thing.id) { $0.width = width }; editor.commit() },
+                                second: .init(name: "Height", value: thing.height) { height in editor.changeThing(thing.id) { $0.height = height }; editor.commit() }) { editor.choose(thing: thing.id) }
+                    }
+                    ForEach(wires) { wire in
+                        SizeRow(name: wire.line.name, isSelected: wire.id == editor.wire, first: nil,
+                                second: wire.isGone ? nil : .init(name: "Height", value: wire.height) { set($0, wire) }) { editor.choose(wire: wire.id) }
+                    }
+                }
+                if editor.thing != nil { Button { editor.removeAvoided() } label: { filling("Remove") }.controlSize(.regular) } else if let wire = editor.selectedWire { self.wire(wire) }
+            }
+        }
+    }
+
+    /// "Tree", or "Tree 2" when there are more of them.
+    private func name(of thing: Thing, in plan: FlightPlan) -> String {
+        let same = plan.things.filter { $0.kind == thing.kind }, name = thing.kind.rawValue.capitalized
+        return same.count > 1 ? "\(name) \((same.firstIndex { $0.id == thing.id } ?? 0) + 1)" : name
+    }
 
     /// No open map says how high one is, so the pilot can.
     @ViewBuilder private func wire(_ wire: Wire) -> some View {
-        Text(wire.line.name).font(.system(size: 15))
-        if wire.isGone { wide(Button { editor.setGone(false, wire) } label: { filling("Put Back") }) } else {
-            HStack(spacing: 6) {
-                Metres(name: "Height", value: wire.height) { set($0, wire) }
-                Stepper("Height", onIncrement: { set(wire.height + 0.5, wire) }, onDecrement: { set(wire.height - 0.5, wire) }).labelsHidden()
+        if wire.isGone { Button { editor.setGone(false, wire) } label: { filling("Put Back") }.controlSize(.regular) } else {
+            if !wire.line.isDrawn || !wire.isSet {
+                Text(wire.isSet ? "You set this height" : "Usually \(Int(wire.line.usual.lowerBound)) to \(metres(wire.line.usual.upperBound)) tall").foregroundStyle(.secondary).padding(.horizontal, 8)
             }
-            Text(wire.isSet ? "You set this" : "Usually \(Int(wire.line.usual.lowerBound)) to \(metres(wire.line.usual.upperBound))").foregroundStyle(.secondary)
             HStack(spacing: 8) {
-                if wire.isSet { wide(Button { editor.setHeight(nil, of: wire) } label: { filling("Put Back") }) }
-                wide(Button { editor.setGone(true, wire) } label: { filling(wire.line.isDrawn ? "Delete" : "Not There") })
+                if wire.isSet { Button { editor.setHeight(nil, of: wire) } label: { filling("Usual Height") } }
+                Button { editor.setGone(true, wire) } label: { filling(wire.line.isDrawn ? "Remove" : "Not There") }
             }
+            .controlSize(.regular)
         }
-        wide(Button { editor.wire = nil } label: { filling("Done") }.keyboardShortcut(.cancelAction))
     }
+
+    /// What stands around a custom flight. Groundline only knows the buildings in it, and the ones the pilot puts there.
+    @ViewBuilder private var survey: some View {
+        let site = editor.ground?.site
+        if let closeUps, case .reading(let done) = closeUps.step {
+            Text("Reading the LiDAR around this plan")
+            ProgressView(value: done)
+            Button { closeUps.cancel() } label: { filling("Cancel") }.controlSize(.regular)
+        } else {
+            HStack {
+                Text(site?.label ?? "LiDAR").foregroundStyle(.secondary)
+                Spacer(minLength: 4)
+                Menu(site == nil ? "Add" : "Replace") {
+                    Button("Add LiDAR File") { addLiDAR { $0.chooseLiDAR() } }
+                    Button("Save Area and Open ELVIS") { addLiDAR { $0.orderLiDAR() } }
+                }
+                .fixedSize()
+            }
+            if let problem = closeUps?.problem { Text(problem).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
+            if let area = closeUps?.savedArea { Text("“\(area)” is in Downloads. \(CloseUpModel.ordering)").foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
+        }
+    }
+
+    /// How much of a model for close-ups is made.
+    private var making: Double? { if case .making(let done) = closeUps?.step { done } else { nil } }
 
     private func set(_ height: Double, _ wire: Wire) {
         editor.setHeight(min(max(height, FlightPlan.wireHeights.lowerBound), FlightPlan.wireHeights.upperBound), of: wire)
@@ -94,7 +186,7 @@ struct PlanSettings: View {
             choice("Lens", selection: camera.lens.id, from: camera.aircraft.lenses.map { ($0.id, "\($0.id) mm") }) { editor.setLens($0) }
         }
         if let capture = editor.capture {
-            let video: [(Capture, String)] = plan.route.subject == nil ? [] : [(.video, "Video")]
+            let video: [(Capture, String)] = plan.route.capture == nil ? [] : [(.video, "Video")]
             choice("Take", selection: capture, from: [(.photos, "Photos"), (.timed, "Timed")] + video) { editor.setCapture($0) }
         }
     }
@@ -121,7 +213,7 @@ struct PlanSettings: View {
                     editor.changePoints { $0.stops[index].tilt = -down }
                 }
             }
-        case .survey, .orbit: EmptyView()
+        case .survey, .orbit, .paths: EmptyView()
         }
     }
 
@@ -142,6 +234,7 @@ struct PlanSettings: View {
         case .orbit(let orbit): more(orbit)
         case .tower(let tower): more(tower)
         case .facade(let facade): more(facade)
+        case .paths: EmptyView()
         }
     }
 
@@ -194,18 +287,6 @@ struct PlanSettings: View {
     @ViewBuilder private func more(_ orbit: Orbit) -> some View {
         if orbit.capture != .video {
             photosPerRing(orbit.photosPerRing) { count in editor.change(Orbit.self) { $0.photosPerRing = count } }
-        }
-        if let index = editor.selection, editor.passes.indices.contains(index) {
-            let ring = editor.passes[index]
-            HStack(spacing: 12) {
-                Text("Ring \(index + 1)")
-                Spacer()
-                Button("Remove") { editor.removeSelection() }.disabled(!editor.canRemoveSelection)
-                Button("Add Ring") { editor.addRing() }.disabled(orbit.rings.count > 6)
-            }
-            .buttonStyle(.borderless)
-            slider("Camera tilt", degrees(ring.tilt), ring.tilt.rounded(), in: -85 ... -5) { editor.setTilt($0, ofPass: index) }
-            row("Distance", metres(ring.distance))
         }
     }
 
@@ -308,10 +389,12 @@ struct PlanSettings: View {
             zoneNotes(plan)
             airspaceMap(plan)
             // Close-ups by themselves say how they get past things.
-            if trouble?.isBlocking != true, let mission = editor.mission, editor.ground?.hasWires == true {
-                let climbs = mission.climbsOverWires
-                Text(climbs > 0 ? "Climbs in \(count(climbs, "place")) to stay \(metres(FlightPlan.wireClearance)) from power lines on the map." : "Stays \(metres(FlightPlan.wireClearance)) from power lines on the map.")
-                    .fixedSize(horizontal: false, vertical: true)
+            if trouble?.isBlocking != true, let mission = editor.mission {
+                let climbs = mission.climbs
+                ForEach(climbs.indices, id: \.self) { Text(words(for: climbs[$0], plan)).fixedSize(horizontal: false, vertical: true) }
+                if editor.ground?.hasWires == true, !climbs.contains(where: { $0.over == .wire }) {
+                    Text("Stays \(metres(FlightPlan.markedClearance)) from the power lines shown.").fixedSize(horizontal: false, vertical: true)
+                }
             }
         }
         if trouble?.isBlocking != true {
@@ -323,6 +406,13 @@ struct PlanSettings: View {
         }
         // A flight that has been flown has footage even if a zone has closed it since.
         wide(Button { addFootage() } label: { filling("Add Footage") }).disabled(editor.mission == nil)
+    }
+
+    /// "Rings 1 and 2 climb to 18 m to stay 6 m from a tree."
+    private func words(for climbs: Mission.Climbs, _ plan: FlightPlan) -> String {
+        let passes = climbs.passes.filter { $0 < plan.handleCount }.map { "\($0 + 1)" }, name = plan.route.passName.capitalized
+        let who = passes.isEmpty ? "Climbs in \(count(climbs.places, "place"))" : passes.count == 1 ? "\(name) \(passes[0]) climbs" : "\(name)s \(passes.formatted(.list(type: .and))) climb"
+        return "\(who) to \(metres(climbs.top.rounded(.up))) to stay \(metres(FlightPlan.markedClearance)) from \(climbs.over.name(0))."
     }
 
     /// Shown all at once, so nothing moves under the pointer.
@@ -500,9 +590,9 @@ extension PlanEditor {
             if case .aboveCeiling(_, let limit, _) = issue, case .tower = plan.route, let top = passes.map(\.height).max(), top > limit {
                 return ("The top ring would be \(metres(top.rounded(.up))) above the ground. The limit here is \(metres(limit)).", true)
             }
-            // The height of the line is what decides this one, not the height of the plan.
-            if case .aboveCeiling(let height, let limit, let waypoint) = issue, mission.flights[first].waypoints.dropFirst(max(waypoint - 1, 0)).prefix(3).contains(where: \.isOverWires) {
-                return ("Clearing a power line would take the drone \(metres(height.rounded(.up))) above the ground. The limit here is \(metres(limit)).", true)
+            // The height of what is in the way is what decides this one, not the height of the plan.
+            if case .aboveCeiling(let height, let limit, let waypoint) = issue, let over = mission.flights[first].waypoints.dropFirst(max(waypoint - 1, 0)).prefix(3).compactMap(\.over).first {
+                return ("Clearing \(over.name(0)) would take the drone \(metres(height.rounded(.up))) above the ground. The limit here is \(metres(limit)).", true)
             }
             return (issue.summary + on(blocked), true)
         }

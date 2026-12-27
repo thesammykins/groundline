@@ -5,7 +5,7 @@ public struct PowerLine: Sendable, Codable, Equatable, Identifiable {
     /// Stays the same when the map is updated, so what the pilot said about it does too.
     public let id: String
     /// Mostly one corner for each pole or tower.
-    public let path: [Coordinate]
+    public fileprivate(set) var path: [Coordinate]
     /// Nil where the map doesn't say.
     let kilovolts: Double?
     /// On poles rather than towers, for a line without a voltage.
@@ -69,8 +69,8 @@ public struct WireEdits: Sendable, Codable, Equatable {
 }
 
 extension FlightPlan {
-    /// How far a drone keeps from one, in metres.
-    public static let wireClearance = WireRoom.clearance
+    /// How far a drone keeps from one, and from trees and buildings the pilot put on the map, in metres.
+    public static let markedClearance = MarkedRoom.clearance
     /// Heights that can be set for a power line.
     public static let wireHeights = 2.0...100
 
@@ -94,10 +94,16 @@ extension FlightPlan {
         } else if isGone { wires.gone.append(wire) }
     }
 
-    /// Returns the new line's ID.
-    public mutating func addWire(from a: Coordinate, to b: Coordinate) -> PowerLine.ID {
+    /// From pole to pole. Returns the new line's ID.
+    public mutating func addWire(along path: [Coordinate]) -> PowerLine.ID {
         let id = "drawn-\((wires.drawn.compactMap { Int($0.id.dropFirst(6)) }.max() ?? 0) + 1)"
-        wires.drawn.append(PowerLine(id: id, path: [a.rounded, b.rounded], kilovolts: nil, isDrawn: true))
+        wires.drawn.append(PowerLine(id: id, path: path.map(\.rounded), kilovolts: nil, isDrawn: true))
         return id
+    }
+
+    /// Moves a pole of a line the pilot drew. The map's own stay where they are.
+    public mutating func move(pole: Int, of wire: PowerLine.ID, to place: Coordinate) {
+        guard let index = wires.drawn.firstIndex(where: { $0.id == wire }), wires.drawn[index].path.indices.contains(pole) else { return }
+        wires.drawn[index].path[pole] = place.rounded
     }
 }

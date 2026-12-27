@@ -10,12 +10,17 @@ extension Orbit {
     /// Wider than the app offers, to keep a damaged or hand-written file from being planned.
     var isValid: Bool {
         (1...50).contains(size) && (1...60).contains(height) && (0.001...0.1).contains(detail) && (12...120).contains(photosPerRing)
-            && (1...10).contains(rings.count) && rings.allSatisfy { (-85 ... -5).contains($0.tilt) && (1...5).contains($0.spread) }
+            && (1...10).contains(rings.count) && rings.allSatisfy { (-85 ... -5).contains($0.tilt) && (1...5).contains($0.spread) && $0.place?.isValid != false }
     }
 
     func shapes(camera: Camera, ceiling: Double) -> [PassShape] {
         let near = max(nearest, detail / camera.pixel(from: 1))
         return rings.map { ring in
+            if let place = ring.place {
+                // A camera looking up at a tall building would mostly see sky.
+                let out = max(place.out, closest(at: place.up)), tilt = -atan2(max(place.up - aim, 0), out) * 180 / .pi
+                return .ring(tilt: tilt, out: out, reach: out, height: place.up, photos: photosPerRing, camera: camera, capture: capture)
+            }
             let distance = near * ring.spread
             var up = -ring.tilt * .pi / 180
             // A long lens would put a wide ring over the ceiling, so it looks along the ground more.
@@ -26,11 +31,35 @@ extension Orbit {
         }
     }
 
+    /// How far out a ring at this height has to be, in metres.
+    public func closest(at up: Double) -> Double { max(4, max(nearest * nearest - (up - aim) * (up - aim), 0).squareRoot()) }
+
+    /// Puts a ring somewhere by itself, as near as the drone may go.
+    public mutating func move(ring: Int, to place: Place) {
+        rings[ring].place = Place(out: min(max(place.out, closest(at: place.up)), Place.outs.upperBound), up: min(max(place.up, Place.ups.lowerBound), Place.ups.upperBound))
+    }
+
+    /// Rings the pilot put somewhere go in or out with the others.
+    public mutating func setDetail(_ new: Double) {
+        let share = new / detail
+        for index in rings.indices {
+            guard let place = rings[index].place else { continue }
+            rings[index].place = Place(out: min(place.out * share, Place.outs.upperBound), up: min(max(aim + (place.up - aim) * share, Place.ups.lowerBound), Place.ups.upperBound))
+        }
+        detail = new
+    }
+
     func stations(camera: Camera, site: Site) throws(PlanError) -> [[Station]] {
         guard isValid else { throw .invalid("This orbit has a size, height, ring or detail that Groundline cannot fly") }
         let rings = try site.rings(shapes(camera: camera, ceiling: site.limits.ceiling), around: centre, capture: capture)
         return rings.map { site.lifted($0, around: site.frame.point(centre)) }
     }
+}
+
+private extension Orbit.Place {
+    static let outs = 0.5...250, ups = 1.0...150
+
+    var isValid: Bool { Self.outs.contains(out) && Self.ups.contains(up) }
 }
 
 private extension Site {
@@ -61,7 +90,7 @@ private extension Site {
         return ring.indices.map { i in
             guard heights[i] > before[i] else { return ring[i] }
             var station = raised(ring[i], by: heights[i] - before[i])
-            station.isOverWires = obstacles.liftOverWires(at: station.point, up: before[i]) > 0
+            station.over = obstacles.over(at: station.point, up: before[i])
             return station
         }
     }

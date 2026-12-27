@@ -68,6 +68,30 @@ struct SiteMesh {
                   top: low.map { _ in foot + orbit.height }, building: sides, isBare: true)
     }
 
+    /// Everything known around some paths: what a survey saw, and the buildings in it and whatever the pilot put on the map drawn flat.
+    init(_ ground: ElevationGrid, around centre: Coordinate, within metres: Double, buildings: [Footprint], trees: [Thing]) {
+        let relief = ground.isSurveyed ? ground.relief(around: centre, within: metres, cells: metres > 36 ? 2 : 1) : nil
+        let frame = LocalFrame(origin: relief?.origin ?? centre), step = relief?.step ?? 1, side = relief?.side ?? Int(metres) * 2 + 1
+        let corner = relief?.corner ?? Point(-Double(side / 2), -Double(side / 2))
+        func point(_ k: Int) -> Point { Point(corner.x + Double(k % side) * step, corner.y + Double(k / side) * step) }
+        let low = relief?.ground ?? (0..<side * side).map { ground.ground(at: frame.coordinate(point($0))) ?? .nan }
+        var top = relief?.top ?? low, sides: [Side] = []
+        for (corners, height) in buildings.map({ ($0.corners, $0.height) }) + trees.map({ ($0.outline.reversed(), $0.height) }) {
+            let around = corners.map(frame.point), feet = corners.compactMap(ground.ground(at:))
+            guard around.count > 2, let foot = feet.min(), let eave = feet.max().map({ $0 + height }) else { continue }
+            let shape = zip(around, around.dropFirst() + around.prefix(1)).map { Side(a: $0, b: $1, foot: foot, eave: eave) }
+            sides += shape
+            let west = around.map(\.x).min()!, east = around.map(\.x).max()!, south = around.map(\.y).min()!, north = around.map(\.y).max()!
+            for k in top.indices {
+                let p = point(k)
+                guard (west...east).contains(p.x), (south...north).contains(p.y) else { continue }
+                let isInside = shape.reduce(false) { ($1.a.y > p.y) != ($1.b.y > p.y) && p.x < ($1.b.x - $1.a.x) * (p.y - $1.a.y) / ($1.b.y - $1.a.y) + $1.a.x ? !$0 : $0 }
+                if isInside { top[k] = max(top[k], eave) }
+            }
+        }
+        self.init(frame: frame, centre: centre, within: metres, corner: corner, step: step, side: side, ground: low, top: top, building: sides, isBare: relief == nil)
+    }
+
     /// `isBare` is for ground with nothing known to stand on it but the building.
     private init(frame: LocalFrame, centre: Coordinate, within metres: Double, corner: Point, step: Double, side: Int, ground: [Double], top: [Double],
                  building: [Side], isBare: Bool = false) {

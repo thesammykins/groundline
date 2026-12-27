@@ -132,6 +132,23 @@ private extension Eye {
             outline = sides.flatMap { a, b in (0...20).map { onGround(Point(a.x + (b.x - a.x) * Double($0) / 20, a.y + (b.y - a.y) * Double($0) / 20)) } }
             (faces, subject) = ([], nil)
         case .points: (faces, outline, subject) = ([], [], nil)
+        case .paths(let route):
+            // Paths often go round the same ones. A wall by itself has only two corners.
+            let buildings = route.paths.flatMap(\.buildings).filter { $0.corners.count > 2 }.reduce(into: [Footprint]()) { if !$0.contains($1) { $0.append($1) } }
+            faces = buildings.flatMap { building -> [(corners: [Spot], shade: Double)] in
+                let around = building.corners.map(course.frame.point), count = around.count
+                // The corner furthest west never points inwards, so with that one second the roof is known to face up.
+                let first = (around.indices.min { around[$0].x < around[$1].x } ?? 0) + count - 1
+                let foot = (0..<count).map { onGround(around[(first + $0) % count]) }, roof = (foot.map(\.z).max() ?? 0) + building.height
+                let top = foot.map { Spot(x: $0.x, y: $0.y, z: roof) }
+                return foot.indices.map { index in
+                    let next = (index + 1) % count
+                    return (corners: [foot[index], foot[next], top[next], top[index]], shade: 0.28)
+                } + [(corners: top, shade: 0.16)]
+            }
+            let corners = buildings.flatMap(\.corners).map(course.frame.point)
+            outline = []
+            subject = corners.isEmpty ? nil : onGround(corners.reduce(Point(0, 0), +) * (1 / Double(corners.count)))
         }
         (self.course, self.ground) = (course, ground)
     }

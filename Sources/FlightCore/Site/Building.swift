@@ -26,21 +26,7 @@ public struct Building: Sendable {
 
     /// Nil when there is nothing with a roof within `size` metres of a place.
     init?(at centre: Point, size: Double, in site: SiteModel) {
-        let side = site.side
-        // Everything joined to it by roof. A shed or a neighbour across a gap is something else.
-        var group = [Int32](repeating: -1, count: side * side), groups: [[Int]] = []
-        for start in group.indices where site.isBuilding[start] && group[start] < 0 && site.point(start).distance(to: centre) < size + 2 {
-            var found: [Int] = [], next = [start]
-            group[start] = Int32(groups.count)
-            while let k = next.popLast() {
-                found.append(k)
-                for other in [k - 1, k + 1, k - side, k + side] where group.indices.contains(other) && abs(other % side - k % side) < 2 && site.isBuilding[other] && group[other] < 0 {
-                    group[other] = Int32(groups.count)
-                    next.append(other)
-                }
-            }
-            groups.append(found)
-        }
+        let groups = Self.groups(in: site) { site.point($0).distance(to: centre) < size + 2 }
         /// How much of it is inside the circle the pilot drew.
         func inside(_ group: [Int]) -> Int { group.count { site.point($0).distance(to: centre) <= size + 1 } }
         // Six square metres is a chimney or a car.
@@ -54,6 +40,33 @@ public struct Building: Sendable {
             let points = other.map(site.point), near = main.map(site.point)
             if points.contains(where: { p in near.contains { $0.distance(to: p) < 2 } }) { cells.formUnion(other) }
         }
+        self.init(cells, in: site)
+    }
+
+    /// Every building in a site that it shows all the way round.
+    static func all(in site: SiteModel) -> [Building] { groups(in: site) { _ in true }.filter { $0.count >= 24 }.compactMap { Building(Set($0), in: site) } }
+
+    /// Cells joined to each other by roof, starting from any that are wanted. A shed or a neighbour across a gap is something else.
+    private static func groups(in site: SiteModel, where isWanted: (Int) -> Bool) -> [[Int]] {
+        let side = site.side
+        var group = [Int32](repeating: -1, count: side * side), groups: [[Int]] = []
+        for start in group.indices where site.isBuilding[start] && group[start] < 0 && isWanted(start) {
+            var found: [Int] = [], next = [start]
+            group[start] = Int32(groups.count)
+            while let k = next.popLast() {
+                found.append(k)
+                for other in [k - 1, k + 1, k - side, k + side] where group.indices.contains(other) && abs(other % side - k % side) < 2 && site.isBuilding[other] && group[other] < 0 {
+                    group[other] = Int32(groups.count)
+                    next.append(other)
+                }
+            }
+            groups.append(found)
+        }
+        return groups
+    }
+
+    private init?(_ cells: Set<Int>, in site: SiteModel) {
+        let side = site.side
         let edge = cells.filter { k in [k - 1, k + 1, k - side, k + side].contains { !cells.contains($0) } }.map(site.point).sorted { ($0.y, $0.x) < ($1.y, $1.x) }
         (self.cells, self.edge) = (cells, edge)
         top = cells.map { Double(site.top[$0]) }.filter { !$0.isNaN }.max() ?? 0

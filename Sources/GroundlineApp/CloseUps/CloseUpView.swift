@@ -176,7 +176,7 @@ struct CloseUpView: View {
                         .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).padding(.top, 8)
                     wide(Button { model.chooseFootage() } label: { filling("Add Footage") }.buttonStyle(.borderedProminent))
                 }
-                Text("\(model.savedArea.map { "“\($0)” is in Downloads. " } ?? "The government’s free LiDAR also shows most wires. ")In ELVIS, press Order Data, then Load File, and choose the area. Search, tick the newest Point Clouds, and it emails you a link to a file, often several GB.")
+                Text("\(model.savedArea.map { "“\($0)” is in Downloads. " } ?? "The government’s free LiDAR also shows most wires. ")\(CloseUpModel.ordering)")
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).padding(.top, 16)
                 wide(Button { model.orderLiDAR() } label: { filling("Save Area and Open ELVIS") })
                 wide(Button { model.chooseLiDAR() } label: { filling("Add LiDAR File") })
@@ -254,7 +254,7 @@ struct CloseUpView: View {
     @ViewBuilder private var survey: some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(alignment: .firstTextBaseline) {
-                Text(source)
+                Text(model.site?.label ?? "")
                 Spacer(minLength: 4)
                 Menu("Replace") {
                     if SiteModel.canUseFootage { Button("Add Footage") { model.chooseFootage() } }
@@ -271,14 +271,6 @@ struct CloseUpView: View {
         }
     }
 
-    private var source: String {
-        switch model.site?.source {
-        case .footage(let flown): "Footage, \(flown.formatted(date: .abbreviated, time: .omitted))"
-        case .lidar(let surveyed?): "LiDAR, \(surveyed.formatted(.dateTime.month(.wide).year()))"
-        case .lidar(nil), nil: "LiDAR with no date"
-        }
-    }
-
     // MARK: Pieces
 
     private func filling(_ title: String) -> some View { Text(title).frame(maxWidth: .infinity) }
@@ -289,10 +281,11 @@ struct CloseUpView: View {
 }
 
 /// Changes show while the slider moves and become one undo step when it is let go.
-private struct LabelledSlider: View {
+struct LabelledSlider: View {
     let name, text: String
     let value: Double
     let range: ClosedRange<Double>
+    var step = 1.0
     let change: (Double) -> Void
     let commit: () -> Void
 
@@ -304,7 +297,7 @@ private struct LabelledSlider: View {
                 Text(text).monospacedDigit()
             }
             .lineLimit(1)
-            Slider(value: Binding(get: { min(max(value, range.lowerBound), range.upperBound) }, set: { change($0.rounded()) }), in: range) { Text(name) } onEditingChanged: { isEditing in
+            Slider(value: Binding(get: { min(max(value, range.lowerBound), range.upperBound) }, set: { change(($0 / step).rounded() * step) }), in: range) { Text(name) } onEditingChanged: { isEditing in
                 if !isEditing { commit() }
             }
             .labelsHidden()
@@ -366,6 +359,7 @@ private extension Obstacle {
     func name(_ height: String) -> String {
         switch self {
         case .building: "a building"
+        case .tree: "a tree"
         case .wire: "a power line"
         case .other: "something \(height) tall"
         }
@@ -377,33 +371,25 @@ struct Metres: View {
     let name: String
     let value: Double
     let set: (Double) -> Void
-    @State private var typed = 0.0
-    @FocusState private var isFocused: Bool
-
-    /// What it shows, so nothing is ever "-0.0".
-    private var shown: Double { abs(value) < 0.05 ? 0 : (value * 10).rounded() / 10 }
 
     var body: some View {
         HStack(spacing: 6) {
             Text(name).foregroundStyle(.secondary)
             Spacer()
-            TextField(name, value: $typed, format: .number.precision(.fractionLength(1)))
-                .multilineTextAlignment(.trailing)
-                .monospacedDigit()
-                .frame(width: 72)
-                .focused($isFocused)
-                .labelsHidden()
-                .onSubmit(send)
-                .onChange(of: isFocused) { if !isFocused { send() } }
-                .onChange(of: shown, initial: true) { typed = shown }
+            LengthField(name: name, value: value, set: set).frame(width: 72)
             Text("m").foregroundStyle(.secondary)
         }
     }
+}
 
-    private func send() {
-        if abs(typed - shown) > 0.04 { set(typed) }
-        // It can end up somewhere else, when something is in the way.
-        typed = shown
+extension SiteModel {
+    /// "LiDAR, March 2022".
+    var label: String {
+        switch source {
+        case .footage(let flown): "Footage, \(flown.formatted(date: .abbreviated, time: .omitted))"
+        case .lidar(let surveyed?): "LiDAR, \(surveyed.formatted(.dateTime.month(.wide).year()))"
+        case .lidar(nil): "LiDAR with no date"
+        }
     }
 }
 

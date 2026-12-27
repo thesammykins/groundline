@@ -15,6 +15,14 @@ final class PlanEditor {
         case tower = "Tower"
         case facade = "Wall"
         case points = "Points"
+        case paths = "Custom"
+    }
+
+    /// Something the pilot is putting on the map.
+    enum Adding: Equatable {
+        case tree, building, wire
+        /// Paths.
+        case round, wall, ring, points
     }
 
     /// Something that can be dragged on the map.
@@ -35,6 +43,19 @@ final class PlanEditor {
         case wall
         /// A tower's rings or a facade's rows, which move in and out together.
         case passes
+        /// One of an orbit's rings, by itself.
+        case ring(Int)
+        /// A tree or building, and how wide it is. A building also has two ends.
+        case thing(Thing.ID)
+        case thingWidth(Thing.ID)
+        case thingEnd(Thing.ID, Int)
+        /// A pole of a power line the pilot drew.
+        case pole(PowerLine.ID, Int)
+        /// A path, between one of its points and the next.
+        case path(Int, after: Int)
+        /// A point of the selected path, and what the selected one looks at.
+        case spot(Int)
+        case aim
     }
 
     private(set) var plan: FlightPlan?
@@ -59,12 +80,23 @@ final class PlanEditor {
 
     /// Which flight is shown.
     private(set) var flight = 0
-    /// The selected corner, stop, ring or row.
+    /// The selected corner, stop, ring, row or path.
     var selection: Int?
-    /// The selected power line.
-    var wire: PowerLine.ID?
-    /// Where a power line the pilot is adding starts. Nil while they aren't, and empty until they have clicked.
-    private(set) var newWire: [Coordinate]?
+    /// The selected point of the selected path.
+    var spot = 0
+    /// The selected power line, or the tree or building the pilot put there. Only one of them.
+    private(set) var wire: PowerLine.ID?
+    private(set) var thing: Thing.ID?
+    /// What the pilot is adding, where they have clicked so far, and the buildings they have picked to go round.
+    private(set) var adding: Adding?
+    private(set) var clicks: [Coordinate] = []
+    private(set) var picked: [Footprint] = []
+    /// Every building the site's survey shows.
+    private(set) var surveyed: [Footprint] = []
+    /// How well the paths see the walls of the buildings they look at.
+    private(set) var walls: [WallView] = []
+    /// The bearing that is to the right in the side view of an orbit.
+    private(set) var facing = 90.0
     /// Metres along the flight, under the pointer or where Play has got to.
     var cursor: Double?
     private(set) var isPlaying = false
@@ -86,6 +118,11 @@ final class PlanEditor {
     @ObservationIgnored private var lastSurvey: Survey?
     @ObservationIgnored private var lastRoad: Survey?
     @ObservationIgnored private var lastPoints: PointRoute?
+    @ObservationIgnored private var lastPaths: PathRoute?
+    /// The plan as it was when something was taken hold of, and where that was.
+    @ObservationIgnored private var grab: (plan: FlightPlan, at: Coordinate)?
+    /// Which survey `surveyed` is from.
+    @ObservationIgnored private var surveyedSite: (origin: Coordinate, source: SiteModel.Source)?
     /// The last orbit, tower and facade.
     @ObservationIgnored private var lastSubjects: [Mode: Route] = [:]
     /// For turning them back on as they were.
@@ -101,6 +138,7 @@ final class PlanEditor {
     @ObservationIgnored private var player: Task<Void, Never>?
     @ObservationIgnored private var fixing: Task<Void, Never>?
     @ObservationIgnored private var animation: Task<Void, Never>?
+    @ObservationIgnored private var turning: Task<Void, Never>?
     @ObservationIgnored private var isNew = false
 
     var mode: Mode? { plan?.mode }
@@ -146,7 +184,7 @@ final class PlanEditor {
         plan.route = route(mode, for: plan)
         Self.fitCamera(&plan)
         self.plan = plan
-        selection = plan.firstSelection
+        (selection, spot) = (plan.firstSelection, 0)
         isNew = true
         commit()
     }
@@ -163,6 +201,11 @@ final class PlanEditor {
 
     /// Rings and rows come and go as a subject's settings change, and one is always selected.
     private func fitSelection() {
+        if let thing, plan?.things.contains(where: { $0.id == thing }) != true { self.thing = nil }
+        if case .paths(let route) = plan?.route {
+            let index = min(selection ?? 0, route.paths.count - 1)
+            (selection, spot) = (index, min(spot, route.paths[index].spots.count - 1))
+        }
         guard let plan, let selection, selection >= plan.handleCount else { return }
         self.selection = plan.route.subject == nil ? nil : max(plan.handleCount - 1, 0)
     }
@@ -182,17 +225,22 @@ final class PlanEditor {
         case .survey(let survey): if survey.purpose == .road { lastRoad = survey } else { lastSurvey = survey }
         case .points(let route): lastPoints = route
         case .orbit, .tower, .facade: lastSubjects[mode!] = plan.route
+        case .paths(let route): lastPaths = route
         }
+        let isFirst = new == .paths && lastPaths == nil
         stop()
         flight = 0
-        (wire, newWire) = (nil, nil)
+        turning?.cancel()
+        facing = 90
+        stopAdding()
+        choose(thing: nil)
         change { plan in
             plan.route = route(new, for: plan)
             Self.fitCamera(&plan)
-            selection = plan.firstSelection
+            (selection, spot) = (plan.firstSelection, 0)
         }
         isNew = true
-        commit()
+        if isFirst { clear(path: nil) } else { commit() }
     }
 
     /// The last route of this kind, or something to start from.
@@ -210,6 +258,7 @@ final class PlanEditor {
             return .points(lastPoints ?? PointRoute(stops: (lastSurvey?.area ?? Self.area(around: plan)).map {
                 .init(place: $0, height: .aboveGround(lastSurvey?.height ?? 60))
             }))
+        case .paths: return .paths(lastPaths ?? newPaths(for: plan))
         case .orbit, .tower, .facade:
             return lastSubjects[mode] ?? Self.subject(mode, for: plan, lowest: max(8, lowests.lowerBound))
         }
@@ -234,6 +283,7 @@ final class PlanEditor {
         let id: Lens.ID? = switch plan.route {
         case .survey(let survey): survey.lens
         case .points(let route): route.lens
+        case .paths(let route): route.lens
         case .orbit, .tower, .facade: plan.route.subject?.lens
         }
         return (aircraft, aircraft.lenses.first { $0.id == id } ?? aircraft.wide)
@@ -244,6 +294,7 @@ final class PlanEditor {
     func setLens(_ lens: Lens.ID) {
         changeSubject { $0.lens = lens }
         changePoints { $0.lens = lens }
+        changePaths { $0.lens = lens }
         changeCamera { plan in
             guard case .survey(var survey) = plan.route else { return }
             survey.lens = lens
@@ -254,12 +305,13 @@ final class PlanEditor {
     /// Nil for points, which each take one photo.
     var capture: Capture? {
         if case .survey(let survey) = plan?.route { return survey.isTimed ? .timed : .photos }
-        return plan?.route.subject?.capture
+        return plan?.route.capture
     }
 
     func setCapture(_ capture: Capture) {
         changeSurvey { $0.isTimed = capture == .timed }
         changeSubject { $0.capture = capture }
+        changePaths { $0.capture = capture }
     }
 
     /// Moves a survey to where one pixel still covers as much. The limits can rule that height
@@ -297,6 +349,9 @@ final class PlanEditor {
             lens = route.lens.map(closest) ?? lens
             route.lens = lens == aircraft.wide ? nil : lens.id
             plan.route = .points(route)
+        case .paths(var route):
+            route.lens = closest(route.lens).id
+            plan.route = .paths(route)
         }
         if !lens.photoModes.contains(where: { $0.megapixels == plan.megapixels }) { plan.megapixels = lens.photoModes[0].megapixels }
     }
@@ -309,6 +364,7 @@ final class PlanEditor {
     func move(_ handle: Handle, to place: Coordinate) -> Handle {
         var result = handle
         change { plan in
+            if moveByHand(handle, to: place, in: &plan) { return }
             switch (handle, plan.route) {
             case (.takeOff, _): plan.takeOff = place
             case (.corner(let i), .survey(var survey)):
@@ -394,6 +450,7 @@ final class PlanEditor {
         case .survey(let survey): survey.area.count > (survey.purpose == .road ? 2 : 3)
         case .orbit(let orbit): orbit.rings.count > 1
         case .tower, .facade: false
+        case .paths(let route): route.paths[selection].spots.count > 2
         case .points: true
         }
     }
@@ -414,6 +471,9 @@ final class PlanEditor {
                 orbit.rings.remove(at: index)
                 plan.route = .orbit(orbit)
                 selection = min(index, orbit.rings.count - 1)
+            case .paths(var route):
+                route.paths[index].remove(spot)
+                plan.route = .paths(route)
             case .tower, .facade: break
             }
         }
@@ -423,14 +483,21 @@ final class PlanEditor {
     func nudgeSelection(east: Double, north: Double) {
         guard let selection, let plan else { return }
         let handle: Handle, place: Coordinate
+        if let thing = selectedThing {
+            take(at: thing.middle)
+            _ = move(.thing(thing.id), to: LocalFrame(origin: thing.middle).coordinate(Point(east, north)))
+            return commit()
+        }
         switch plan.route {
         case .survey(let survey) where survey.area.indices.contains(selection): (handle, place) = (.corner(selection), survey.area[selection])
         case .points(let route) where route.stops.indices.contains(selection): (handle, place) = (.stop(selection), route.stops[selection].place)
         case .orbit(let orbit): (handle, place) = (.centre, orbit.centre)
         case .tower(let tower): (handle, place) = (.centre, tower.centre)
         case .facade(let facade): (handle, place) = (.wall, facade.place(along: facade.length / 2, out: 0))
+        case .paths(let route) where route.paths.indices.contains(selection): (handle, place) = (.spot(spot), route.paths[selection].place(of: spot))
         default: return
         }
+        take(at: place)
         _ = move(handle, to: LocalFrame(origin: place).coordinate(Point(east, north)))
         commit()
     }
@@ -457,7 +524,8 @@ final class PlanEditor {
 
     func setDetail(_ detail: Double) {
         if let height = plan.flatMap({ Self.height(for: detail, in: $0, heights) }) { changeSurvey { $0.height = height } }
-        changeSubject { $0.detail = (detail * 10_000).rounded() / 10_000 }
+        let detail = (detail * 10_000).rounded() / 10_000
+        changeSubject { if var orbit = $0 as? Orbit { orbit.setDetail(detail); $0 = orbit } else { $0.detail = detail } }
     }
 
     func changeSurvey(_ edit: (inout Survey) -> Void) {
@@ -473,6 +541,14 @@ final class PlanEditor {
             guard case .points(var route) = plan.route else { return }
             edit(&route)
             plan.route = .points(route)
+        }
+    }
+
+    func changePaths(_ edit: (inout PathRoute) -> Void) {
+        change { plan in
+            guard case .paths(var route) = plan.route else { return }
+            edit(&route)
+            plan.route = .paths(route)
         }
     }
 
@@ -497,8 +573,10 @@ final class PlanEditor {
     /// Whether the camera's tilt can be set by pulling a ring or row.
     func canTilt(_ index: Int) -> Bool { passes.indices.contains(index) && passes[index].kind != .top && passes[index].kind.look ?? .down == .down }
 
-    /// Selects a ring or row, and shows the flight that flies it.
+    /// Selects a ring, row or path, and shows the flight that flies it.
     func selectPass(_ index: Int) {
+        choose(thing: nil)
+        if index != selection { spot = 0 }
         selection = index
         showFlight { $0.flies(index) }
     }
@@ -513,10 +591,11 @@ final class PlanEditor {
         stop()
         flight = index
         // Its own rings or rows are the ones to look at.
-        guard plan?.route.subject != nil, let mission, mission.flights.indices.contains(index), let selection,
+        guard let plan, plan.route.capture != nil, let mission, mission.flights.indices.contains(index), let selection,
               !mission.flights[index].flies(selection) else { return }
         // Close-ups are set somewhere else.
-        self.selection = mission.flights[index].waypoints.lazy.compactMap(\.pass).first { $0 < passes.count } ?? selection
+        self.selection = mission.flights[index].waypoints.lazy.compactMap(\.pass).first { $0 < plan.handleCount } ?? selection
+        spot = 0
     }
 
     /// How tall a subject can be.
@@ -536,10 +615,9 @@ final class PlanEditor {
         change(Facade.self) { $0.lowest = min($0.lowest, $0.height) }
     }
 
-    /// Tilts the camera, which moves the ring or row up or down. A tower's rings and a facade's rows share one tilt.
-    func setTilt(_ tilt: Double, ofPass index: Int) {
+    /// Tilts the camera of a tower's rings or a facade's rows, which moves them up or down. All of them share one tilt.
+    func setTilt(_ tilt: Double) {
         let tilt = tilt.rounded()
-        change(Orbit.self) { if $0.rings.indices.contains(index) { $0.rings[index].tilt = min(max(tilt, -85), -5) } }
         change(Tower.self) { $0.tilt = min(max(tilt, -60), 0) }
         change(Facade.self) { $0.downTilt = min(max(tilt, -45), -5) }
     }
@@ -583,28 +661,40 @@ final class PlanEditor {
         selection = passes.firstIndex { $0.kind == .row(look) } ?? 0
     }
 
-    /// Moves one of an orbit's wide rings by itself, and the others together.
-    func setDistance(_ distance: Double, ofRing index: Int) {
-        guard passes.indices.contains(index) else { return }
-        let ring = passes[index], details = details
+    /// How high above the ground a ring may be put.
+    var ringHeights: ClosedRange<Double> { (plan?.limits ?? Limits()).passHeights(over: ground?.source ?? .lidar5m) }
+
+    /// Where a ring is: how far out, and how high above the ground at the middle before that bends it.
+    func place(ofRing index: Int) -> Orbit.Place? {
+        guard passes.indices.contains(index) else { return nil }
+        return Orbit.Place(out: passes[index].out, up: min(max(passes[index].height, ringHeights.lowerBound), ringHeights.upperBound))
+    }
+
+    /// Moves one of an orbit's rings by itself, to the nearest half metre. Nil leaves that as it is.
+    func setRing(_ index: Int, out: Double? = nil, up: Double? = nil) {
+        guard let now = place(ofRing: index) else { return }
+        let heights = ringHeights
         change(Orbit.self) { orbit in
-            if orbit.rings[index].spread > 1 {
-                orbit.rings[index].spread = min(max(orbit.rings[index].spread * distance / ring.distance, 1.2), 4)
-            } else {
-                orbit.detail = min(max((ring.pixel * distance / ring.distance * 10_000).rounded() / 10_000, details.lowerBound), details.upperBound)
-            }
+            let up = up.map { min(max(($0 * 2).rounded() / 2, heights.lowerBound), heights.upperBound) } ?? now.up
+            orbit.move(ring: index, to: .init(out: out.map { ($0 * 2).rounded() / 2 } ?? now.out, up: up))
         }
     }
 
-    /// Fills the widest gap between the tilts there are.
+    /// "26 m out, 0.9 cm detail", for one that is being moved.
+    func much(ofRing index: Int) -> String? {
+        guard let place = place(ofRing: index), case .orbit(let orbit) = plan?.route else { return nil }
+        let isClosest = place.out <= orbit.closest(at: place.up) + 0.3
+        return "\(half(place.out)) out, " + (isClosest ? "the closest" : "\((passes[index].pixel * 100).formatted(.number.precision(.fractionLength(1)))) cm detail")
+    }
+
+    /// A little higher than the selected one, and as far out.
     func addRing() {
+        guard let index = selection, let now = place(ofRing: index) else { return }
+        let heights = ringHeights
         change(Orbit.self) { orbit in
-            let tilts = ([-85, -5] + orbit.rings.filter { $0.spread == 1 }.map(\.tilt)).sorted()
-            guard let gap = zip(tilts, tilts.dropFirst()).max(by: { $0.1 - $0.0 < $1.1 - $1.0 }) else { return }
-            let new = Orbit.Ring(tilt: ((gap.0 + gap.1) / 2).rounded())
-            let index = orbit.rings.firstIndex { $0.spread > 1 || $0.tilt < new.tilt } ?? orbit.rings.count
-            orbit.rings.insert(new, at: index)
-            selection = index
+            orbit.rings.insert(orbit.rings[index], at: index + 1)
+            orbit.move(ring: index + 1, to: .init(out: now.out, up: min(now.up + 6, heights.upperBound)))
+            selection = index + 1
         }
         commit()
     }
@@ -652,6 +742,326 @@ final class PlanEditor {
         use(grid, for: loadedPlaces)
     }
 
+    // MARK: Things to avoid
+
+    /// Selects one of them, and turns the side view to it. Nil selects none, and so does a line that is.
+    func choose(thing id: Thing.ID?) {
+        (wire, thing) = (nil, id)
+        if let id, let thing = plan?.things.first(where: { $0.id == id }) { face(thing.middle) }
+    }
+
+    func choose(wire id: PowerLine.ID?) {
+        (wire, thing) = (id, nil)
+        guard let line = selectedWire?.line.path, case .orbit(let orbit) = plan?.route else { return }
+        // The closest it comes.
+        let frame = LocalFrame(origin: orbit.centre), points = line.map(frame.point)
+        let spots = zip(points, points.dropFirst()).map { Point(0, 0).nearest(on: $0, $1) }
+        if let spot = spots.min(by: { $0.length < $1.length }) { face(frame.coordinate(spot)) }
+    }
+
+    /// Turns the side view of an orbit to look along the line to a place. What is on the right stays there while that is dragged round.
+    private func face(_ place: Coordinate, isDragging: Bool = false) {
+        guard case .orbit(let orbit) = plan?.route else { return }
+        let way = LocalFrame(origin: orbit.centre).point(place)
+        guard way.length > 1 else { return }
+        let bearing = atan2(way.x, way.y) * 180 / .pi, halves = (facing - bearing) / 180
+        let isAlong = isDragging || abs(halves - halves.rounded()) < 0.01, end = isAlong ? bearing + halves.rounded() * 180 : bearing < 0 ? bearing + 180 : bearing
+        turning?.cancel()
+        guard !isDragging, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return facing = end }
+        let start = facing, began = ContinuousClock.now
+        turning = Task {
+            while !Task.isCancelled {
+                let t = min((ContinuousClock.now - began) / .milliseconds(260), 1)
+                facing = start + remainder(end - start, 360) * (1 - pow(1 - t, 3))
+                guard t < 1 else { return }
+                try? await Task.sleep(for: .milliseconds(12))
+            }
+        }
+    }
+
+    var selectedThing: Thing? { thing.flatMap { id in plan?.things.first { $0.id == id } } }
+
+    /// Changes show at once, and `commit` makes a step to undo of them.
+    func changeThing(_ id: Thing.ID, _ edit: (inout Thing) -> Void) {
+        change { plan in if let index = plan.things.firstIndex(where: { $0.id == id }) { edit(&plan.things[index]) } }
+    }
+
+    /// Takes whatever is selected off the map. A line that is on a map of its own can be put back.
+    func removeAvoided() {
+        if let thing {
+            change { $0.things.removeAll { $0.id == thing } }
+            self.thing = nil
+            commit()
+        } else if let wire = selectedWire { setGone(true, wire) }
+    }
+
+    /// Notes where everything is, for a drag that goes by how far it has come.
+    func take(at place: Coordinate) { grab = plan.map { ($0, place) } }
+
+    /// The handles of rings, paths and things to avoid. False for any other.
+    private func moveByHand(_ handle: Handle, to place: Coordinate, in plan: inout FlightPlan) -> Bool {
+        guard let grab else { return false }
+        let way = LocalFrame(origin: grab.at).point(place)
+        func moved(_ old: Coordinate) -> Coordinate { LocalFrame(origin: old).coordinate(way) }
+        func half(_ metres: Double) -> Double { (metres * 2).rounded() / 2 }
+        func thing(_ id: Thing.ID, _ edit: (_ now: inout Thing, _ old: Thing) -> Void) {
+            guard let old = grab.plan.things.first(where: { $0.id == id }), let index = plan.things.firstIndex(where: { $0.id == id }) else { return }
+            edit(&plan.things[index], old)
+            face(plan.things[index].middle, isDragging: true)
+        }
+        switch (handle, plan.route) {
+        case (.ring(let index), .orbit(var orbit)):
+            let old = grab.plan.passes[index], up = min(max(old.height, ringHeights.lowerBound), ringHeights.upperBound)
+            orbit.move(ring: index, to: .init(out: half(old.out + place.distance(from: orbit.centre) - grab.at.distance(from: orbit.centre)), up: up))
+            plan.route = .orbit(orbit)
+        case (.thing(let id), _): thing(id) { now, old in for end in old.ends.indices { now.move(end: end, to: moved(old.ends[end])) } }
+        case (.thingEnd(let id, let end), _): thing(id) { now, _ in now.move(end: end, to: place) }
+        case (.thingWidth(let id), _):
+            thing(id) { now, old in
+                let frame = LocalFrame(origin: place), away = Point(0, 0).nearest(on: frame.point(old.ends[0]), frame.point(old.ends[old.ends.count - 1])).length
+                now.width = half(away * 2)
+            }
+        case (.pole(let id, let pole), _): plan.move(pole: pole, of: id, to: place)
+        case (.path(let index, let spot), .paths(var route)):
+            guard case .paths(let old) = grab.plan.route else { return true }
+            var path = old.paths[index]
+            if path.kind != .points, let out = path.outward(after: spot) {
+                path.out = min(max(half(path.out + way.x * out.x + way.y * out.y), PathRoute.Path.outs.lowerBound), PathRoute.Path.outs.upperBound)
+            } else { path.move(east: way.x, north: way.y) }
+            route.paths[index] = path
+            plan.route = .paths(route)
+        case (.spot(let spot), .paths(var route)):
+            guard let selection else { return true }
+            route.paths[selection].move(spot, to: place)
+            plan.route = .paths(route)
+        case (.aim, .paths(var route)):
+            guard let selection, let now = target else { return true }
+            route.paths[selection].setAim(.init(place: place, height: now.height), of: spot)
+            plan.route = .paths(route)
+        default: return false
+        }
+        return true
+    }
+
+    // MARK: Adding
+
+    func add(_ new: Adding) {
+        stop()
+        choose(thing: nil)
+        (adding, clicks, picked) = (new, [], [])
+    }
+
+    func stopAdding() { (adding, clicks, picked) = (nil, [], []) }
+
+    /// What to click next.
+    var prompt: String? {
+        switch adding {
+        case .tree: "Click where the tree is."
+        case .building: clicks.isEmpty ? "Click one end of the building." : "Click its other end."
+        case .wire: clicks.isEmpty ? "Click where the power line starts." : "Click each pole, then Done."
+        case .round: picked.isEmpty ? "Click a building to fly round." : "Click more buildings, or Done."
+        case .wall: "Click the wall to fly along."
+        case .ring: "Click the middle of the ring."
+        case .points: clicks.isEmpty ? "Click where the path starts." : "Click each point, then Done."
+        case nil: nil
+        }
+    }
+
+    /// Whether what has been clicked is enough.
+    var canFinishAdding: Bool {
+        switch adding {
+        case .wire, .points: clicks.count > 1
+        case .round: !picked.isEmpty
+        case .tree, .building, .wall, .ring, nil: false
+        }
+    }
+
+    func click(at place: Coordinate) {
+        switch adding {
+        case .round:
+            guard let building = building(at: place) else { return }
+            if let index = picked.firstIndex(of: building) { picked.remove(at: index) } else { picked.append(building) }
+        case .wall: if let (building, wall) = wall(near: place) { addPath(.along(wall, of: building)) }
+        case .ring: addPath(.ring(around: place, near: buildings(near: [place])))
+        case .tree, .building, .wire, .points:
+            // The second click of a double one.
+            if let last = clicks.last, last.distance(from: place) < 0.8 { return }
+            clicks.append(place)
+            if adding == .tree || adding == .building && clicks.count == 2 { addThing(adding == .tree ? .tree : .building) }
+        case nil: break
+        }
+    }
+
+    private func addThing(_ kind: Thing.Kind) {
+        let places = clicks
+        stopAdding()
+        var new: Thing.ID?
+        change { new = $0.addThing(kind, at: places) }
+        choose(thing: new)
+        commit()
+    }
+
+    func finishAdding() {
+        guard canFinishAdding else { return }
+        let places = clicks
+        switch adding {
+        case .round: addPath(.round(picked))
+        case .points: addPath(.points(places, near: buildings(near: places)))
+        default:
+            stopAdding()
+            var new: PowerLine.ID?
+            change { new = $0.addWire(along: places) }
+            choose(wire: new)
+            commit()
+        }
+    }
+
+    /// What a click here would add, as a line on the map.
+    func ghost(at place: Coordinate?) -> [Coordinate] {
+        let places = clicks + [place].compactMap(\.self)
+        switch adding {
+        case .round:
+            let under = place.flatMap(building(at:)).map { picked.contains($0) ? [] : [$0] } ?? []
+            return PathRoute.Path.round(picked + under)?.line ?? []
+        case .wall: return place.flatMap(wall(near:)).flatMap { PathRoute.Path.along($0.wall, of: $0.building)?.line } ?? []
+        case .ring: return place.map { PathRoute.Path.ring(around: $0, near: []).line } ?? []
+        case .points: return PathRoute.Path.points(places, near: [])?.line ?? []
+        case .wire, .building: return places
+        case .tree, nil: return []
+        }
+    }
+
+    // MARK: Paths
+
+    /// Every building anyone knows of here.
+    var buildings: [Footprint] { surveyed + (plan?.things.compactMap(\.footprint) ?? []) }
+
+    /// The ones a path here could look at.
+    private func buildings(near places: [Coordinate]) -> [Footprint] {
+        buildings.filter { building in places.contains { building.nearest(to: $0).away < 45 } }
+    }
+
+    func building(at place: Coordinate) -> Footprint? {
+        buildings.map { ($0, $0.nearest(to: place).away) }.min { $0.1 < $1.1 }.flatMap { $0.1 < 1.5 ? $0.0 : nil }
+    }
+
+    func wall(near place: Coordinate) -> (building: Footprint, wall: Int)? {
+        let frame = LocalFrame(origin: place)
+        var best: (away: Double, building: Footprint, wall: Int)?
+        for building in buildings {
+            let corners = building.corners.map(frame.point)
+            for index in corners.indices {
+                let away = Point(0, 0).distance(to: corners[index], corners[(index + 1) % corners.count])
+                if away < best?.away ?? 6 { best = (away, building, index) }
+            }
+        }
+        return best.map { ($0.building, $0.wall) }
+    }
+
+    /// Round the building in the middle, or a ring where nobody knows of one.
+    private func newPaths(for plan: FlightPlan) -> PathRoute {
+        let middle = Self.middle(of: plan), near = buildings(near: [middle])
+        let building = near.min { $0.nearest(to: middle).away < $1.nearest(to: middle).away }.flatMap { $0.nearest(to: middle).away < 20 ? $0 : nil }
+        return PathRoute(paths: [building.flatMap { .round([$0]) } ?? .ring(around: middle, near: near)], lens: camera?.lens.id ?? 24, capture: plan.route.capture ?? .video)
+    }
+
+    var selectedPath: PathRoute.Path? {
+        guard case .paths(let route) = plan?.route, let selection, route.paths.indices.contains(selection) else { return nil }
+        return route.paths[selection]
+    }
+
+    func changePath(_ edit: (inout PathRoute.Path) -> Void) {
+        guard let selection else { return }
+        changePaths { if $0.paths.indices.contains(selection) { edit(&$0.paths[selection]) } }
+    }
+
+    /// Selects a path and one of its points.
+    func choosePath(_ index: Int, spot: Int? = nil) {
+        let isOther = index != selection
+        selectPass(index)
+        if let spot { self.spot = spot } else if isOther { self.spot = min(1, (selectedPath?.spots.count ?? 1) - 1) }
+    }
+
+    func chooseNextSpot(_ step: Int) {
+        guard let count = selectedPath?.spots.count else { return }
+        spot = (spot + step + count) % count
+    }
+
+    /// What the selected point looks at. One that looks ahead has a place a little way along.
+    var target: PathRoute.Target? {
+        guard let path = selectedPath, path.spots.indices.contains(spot) else { return nil }
+        let place = path.place(of: spot)
+        if let target = path.target(from: place, of: spot) { return target }
+        let isLast = !path.isClosed && spot == path.spots.count - 1, other = path.place(of: isLast ? spot - 1 : (spot + 1) % path.spots.count)
+        let frame = LocalFrame(origin: place), way = frame.point(other) * (isLast ? -1 : 1)
+        return .init(place: frame.coordinate(way * (20 / max(way.length, 0.01))), height: max(path.up(of: spot) - 4, 0))
+    }
+
+    /// Where the camera picture is from: under the pointer or in Play, or else the selected point.
+    var cameraSample: FlightPath.Sample? {
+        if let cursor { return path?.sample(at: cursor) }
+        guard let selection, let (path, mark) = paths.lazy.compactMap({ path in path.mark(forSpot: self.spot, of: selection).map { (path, $0) } }).first else { return nil }
+        return path.samples.first { $0.along >= mark.along - 0.01 && $0.pass == selection }
+    }
+
+    /// Has the whole path look somewhere.
+    func setAim(_ aim: PathRoute.Path.Aim) {
+        changePath { $0.setAim(aim) }
+        commit()
+    }
+
+    /// Puts a new point on a path where its line goes through a place.
+    func addSpot(after spot: Int, at place: Coordinate, up: Double) {
+        changePath { $0.add(after: spot, at: place, up: up) }
+        self.spot = spot + 1
+        commit()
+    }
+
+    private func addPath(_ path: PathRoute.Path?) {
+        guard let path else { return }
+        stopAdding()
+        changePaths { $0.paths.append(path) }
+        guard case .paths(let route) = plan?.route else { return }
+        selectPass(route.paths.count - 1)
+        spot = min(1, path.spots.count - 1)
+        clear(path: selection)
+    }
+
+    func removePath() {
+        guard let selection else { return }
+        changePaths { if $0.paths.count > 1 { $0.paths.remove(at: selection) } }
+        spot = 0
+        commit()
+    }
+
+    /// Raises a new path over whatever it would come too close to, all as one step to undo. Nil is every path.
+    private func clear(path: Int?) {
+        guard let plan, let ground else { return commit() }
+        let zones = zoneMap
+        Task {
+            let cleared = await Task.detached(priority: .userInitiated) { Planner.cleared(plan, path: path, over: ground, avoiding: zones) }.value
+            if self.plan == plan, let cleared { change { $0 = cleared } }
+            commit()
+        }
+    }
+
+    /// The buildings that a route's paths look at.
+    private nonisolated static func seen(_ buildings: [Footprint], by route: PathRoute) -> [Footprint] {
+        let targets = route.paths.flatMap { path in path.spots.indices.compactMap { path.target(from: path.place(of: $0), of: $0)?.place } }
+        return buildings.filter { building in targets.contains { building.nearest(to: $0).away < 1 } }
+    }
+
+    /// Finds the buildings in a new survey, which takes a moment.
+    private func findBuildings() {
+        guard let site = ground?.site else { return (surveyed, surveyedSite) = ([], nil) }
+        if let last = surveyedSite, last == (site.origin, site.source) { return }
+        surveyedSite = (site.origin, site.source)
+        Task {
+            surveyed = await Task.detached(priority: .userInitiated) { site.footprints }.value
+            if mode == .paths { update() }
+        }
+    }
+
     // MARK: Power lines
 
     /// The map's and the pilot's own, with the ones they said aren't there.
@@ -665,18 +1075,6 @@ final class PlanEditor {
 
     func setGone(_ isGone: Bool, _ wire: Wire) {
         change { $0.setGone(isGone, wire.id) }
-        commit()
-    }
-
-    func addWire() { (wire, newWire) = (nil, []) }
-    func stopAddingWire() { newWire = nil }
-
-    /// Its start, and then its end.
-    func addWireEnd(at place: Coordinate) {
-        guard let start = newWire?.first else { return newWire = [place] }
-        guard start != place else { return }
-        newWire = nil
-        change { wire = $0.addWire(from: start, to: place) }
         commit()
     }
 
@@ -697,7 +1095,7 @@ final class PlanEditor {
                     if case .aboveGround(let height) = route.stops[index].height { route.stops[index].height = .aboveGround(fitted(height)) }
                 }
                 plan.route = .points(route)
-            case .orbit, .tower, .facade: break
+            case .orbit, .tower, .facade, .paths: break
             }
         }
         commit()
@@ -797,7 +1195,7 @@ final class PlanEditor {
         fixing?.cancel()
         if fixes != nil { fixes = nil }
         guard let plan, var ground else {
-            (mission, planned, paths, problem) = (nil, nil, [], nil)
+            (mission, planned, paths, walls, problem) = (nil, nil, [], [], nil)
             return
         }
         // A survey of the site only counts while the plan stays inside it, and power lines only where it goes.
@@ -810,23 +1208,28 @@ final class PlanEditor {
         Task {
             while let (plan, ground, zones) = wanted {
                 wanted = nil
-                let result = await Task.detached(priority: .userInitiated) { () -> Result<(Mission, [FlightPath]), PlanError> in
+                let buildings = buildings
+                let result = await Task.detached(priority: .userInitiated) { () -> Result<(Mission, [FlightPath], [WallView]), PlanError> in
                     do throws(PlanError) {
                         let mission = try Planner.mission(for: plan, over: ground, avoiding: zones), check = ZoneCheck(plan, zones, over: ground)
-                        return .success((mission, mission.flights.compactMap { FlightPath($0, plan: plan, ground: ground, zones: check) }))
+                        var walls: [WallView] = []
+                        if case .paths(let route) = plan.route {
+                            walls = Course(plan, mission, over: ground).views(of: Self.seen(buildings, by: route), with: plan, over: ground)
+                        }
+                        return .success((mission, mission.flights.compactMap { FlightPath($0, plan: plan, ground: ground, zones: check) }, walls))
                     } catch { return .failure(error) }
                 }.value
                 guard self.ground != nil else { break }  // The ground went away while this was worked out.
                 switch result {
-                case .success(let (mission, paths)):
-                    (self.mission, self.paths, planned, problem) = (mission, paths, plan, nil)
+                case .success(let (mission, paths, walls)):
+                    (self.mission, self.paths, self.walls, planned, problem) = (mission, paths, walls, plan, nil)
                     flight = min(flight, max(0, mission.flights.count - 1))
                     if isNew, !paths.isEmpty {
                         isNew = false
                         animate(for: .milliseconds(900)) { [self] in drawn = $0 }
                     }
                 case .failure(let error):
-                    (mission, paths, planned, problem) = (nil, [], nil, error.localizedDescription)
+                    (mission, paths, walls, planned, problem) = (nil, [], [], nil, error.localizedDescription)
                 }
             }
             isPlanning = false
@@ -883,6 +1286,7 @@ final class PlanEditor {
 
     private func use(_ grid: ElevationGrid, for places: [Coordinate]) {
         (ground, loadedPlaces, isLoadingGround, groundFailed) = (grid, places, false, false)
+        findBuildings()
         findLowZones()
         update()
     }
@@ -967,11 +1371,73 @@ final class PlanEditor {
     }
 
     /// The middle of what the plan covers, or the take-off point when that is nothing.
-    private static func middle(of plan: FlightPlan) -> Coordinate {
+    static func middle(of plan: FlightPlan) -> Coordinate {
         let frame = LocalFrame(origin: plan.takeOff), points = plan.places.map(frame.point)
         guard let left = points.map(\.x).min(), let right = points.map(\.x).max(),
               let bottom = points.map(\.y).min(), let top = points.map(\.y).max() else { return plan.takeOff }
         return frame.coordinate(Point((left + right) / 2, (bottom + top) / 2))
+    }
+}
+
+/// Something on the map that flights keep away from.
+enum Avoided: Hashable {
+    case thing(Thing.ID)
+    case wire(PowerLine.ID)
+}
+
+extension PlanEditor {
+    /// The selected one.
+    var avoided: Avoided? { thing.map(Avoided.thing) ?? wire.map(Avoided.wire) }
+
+    func choose(_ one: Avoided) {
+        switch one {
+        case .thing(let id): choose(thing: id)
+        case .wire(let id): choose(wire: id)
+        }
+    }
+
+    /// How high above the ground one point of the selected path is, or all of it, to the nearest half metre.
+    func setUp(_ metres: Double, of spot: Int? = nil) {
+        let metres = (metres * 2).rounded() / 2, ups = PathRoute.Path.ups
+        changePath { if let spot { $0.setUp(metres, of: spot) } else { $0.up = min(max(metres, ups.lowerBound), ups.upperBound) } }
+    }
+
+    /// The camera at the selected point and what it looks at, with heights in the same datum as the ground.
+    struct Look {
+        let place: Coordinate
+        /// How high the camera is, and how high above the ground that is.
+        let eye, up: Double
+        /// From the camera to what it looks at, and how high that is.
+        fileprivate let way: Point
+        fileprivate let aim: Double
+        /// Whether it looks the way the drone goes, at nothing in particular.
+        fileprivate let isAhead: Bool
+
+        var bearing: Double { atan2(way.x, way.y) * 180 / .pi }
+        /// As far as the camera goes.
+        var tilt: Double { min(atan2(aim - eye, max(way.length, 0.5)) * 180 / .pi, 20) }
+        /// Nil when it looks at nothing in particular.
+        var distance: Double? { isAhead ? nil : hypot(way.length, aim - eye) }
+    }
+
+    var look: Look? {
+        guard let path = selectedPath, path.spots.indices.contains(spot), let target, let ground else { return nil }
+        let place = path.place(of: spot), up = path.up(of: spot)
+        guard let here = ground.ground(at: place), let there = ground.ground(at: target.place) else { return nil }
+        return Look(place: place, eye: here + up, up: up, way: LocalFrame(origin: place).point(target.place), aim: there + target.height, isAhead: path.target(from: place, of: spot) == nil)
+    }
+
+    /// Turns the camera at the selected point this many degrees from how it was, which moves what it looks at.
+    func turn(_ look: Look, right: Double, up: Double) {
+        guard let ground else { return }
+        let frame = LocalFrame(origin: look.place), far = max(look.way.length, 2), bearing = (look.bearing + right) * .pi / 180
+        let tilt = min(max(atan2(look.aim - look.eye, far) + up * .pi / 180, -1.45), 0.25)
+        func place(_ far: Double) -> Coordinate { frame.coordinate(Point(sin(bearing) * far, cos(bearing) * far)) }
+        guard let floor = ground.ground(at: place(far)) else { return }
+        var target = PathRoute.Target(place: place(far), height: look.eye + far * tan(tilt) - floor)
+        // Looking further down than that, it sees the ground before it gets there.
+        if target.height < 0 { target = .init(place: place(max(look.eye - floor, 0) / tan(-tilt)), height: 0) }
+        changePath { $0.setAim(target, of: spot) }
     }
 }
 
@@ -982,6 +1448,7 @@ extension FlightPlan {
         case .survey(let survey): survey.area.count
         case .points(let route): route.stops.count
         case .orbit(let orbit): orbit.rings.count
+        case .paths(let route): route.paths.count
         case .tower, .facade: passes.count
         }
     }
@@ -991,7 +1458,7 @@ extension FlightPlan {
         switch route {
         case .survey: nil
         case .points(let route): route.stops.isEmpty ? nil : 0
-        case .orbit: 0
+        case .orbit, .paths: 0
         case .tower, .facade: handleCount / 2
         }
     }
@@ -1010,6 +1477,7 @@ extension FlightPlan {
             case .road: .road
             }
         case .points: .points
+        case .paths: .paths
         case .orbit: .orbit
         case .tower: .tower
         case .facade: .facade
@@ -1042,6 +1510,7 @@ extension Route {
         case .orbit, .tower: "ring"
         case .facade: "row"
         case .points: "leg"
+        case .paths: "path"
         }
     }
 }
