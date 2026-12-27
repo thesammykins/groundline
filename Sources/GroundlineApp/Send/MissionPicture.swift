@@ -10,7 +10,7 @@ import MapKit
     static func make(of mission: Mission, shown: Int) async -> Data {
         let routes = mission.flights.map { $0.waypoints.map { MKMapPoint($0.place) } }
         let area = area(around: MKMapRect(around: routes.joined().map(\.coordinate)))
-        let map = await satellite(area)
+        let map = await satellite(area, size: size)
 
         let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(size.width), pixelsHigh: Int(size.height), bitsPerSample: 8, samplesPerPixel: 4,
                                       hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
@@ -21,7 +21,10 @@ import MapKit
         // Without a connection there is no map to put it on.
         NSColor(white: 0.16, alpha: 1).setFill()
         frame.fill()
-        map?.draw(in: frame)
+        if let map {
+            // What came can take in more than was asked for.
+            map.image.draw(in: CGRect(x: (map.area.minX - area.minX) * scale, y: size.height - (map.area.maxY - area.minY) * scale, width: map.area.width * scale, height: map.area.height * scale))
+        }
 
         func draw(_ route: [MKMapPoint], _ colour: NSColor, _ width: Double) {
             let line = NSBezierPath()
@@ -58,7 +61,9 @@ import MapKit
         return MKMapRect(x: flights.midX - width / 2, y: flights.midY - height / 2, width: width, height: height)
     }
 
-    private static func satellite(_ area: MKMapRect) async -> NSImage? {
+    /// Apple's picture of an area from straight above, and the area it really shows: it is never finer than about 25 cm a point, so a small one
+    /// comes with more around it. Nil without a connection.
+    static func satellite(_ area: MKMapRect, size: CGSize) async -> (image: NSImage, area: MKMapRect)? {
         let options = MKMapSnapshotter.Options()
         options.mapRect = area
         options.size = size
@@ -68,8 +73,14 @@ import MapKit
         return await withCheckedContinuation { waiting in
             answer.waiting = waiting
             snapshotter.start { snapshot, _ in
-                let image = snapshot?.image
-                MainActor.assumeIsolated { answer.give(image) }
+                MainActor.assumeIsolated {
+                    guard let snapshot else { return answer.give(nil) }
+                    // Points in it count up from the bottom.
+                    let corners = [MKMapPoint(x: area.minX, y: area.maxY), MKMapPoint(x: area.maxX, y: area.minY)], places = corners.map { snapshot.point(for: $0.coordinate) }
+                    let across = area.width / (places[1].x - places[0].x), up = area.height / (places[1].y - places[0].y)
+                    answer.give((snapshot.image, MKMapRect(x: area.minX - places[0].x * across, y: area.maxY + places[0].y * up - size.height * up,
+                                                           width: size.width * across, height: size.height * up)))
+                }
             }
             // A poor connection shouldn't hold up the flight.
             Task {
@@ -81,9 +92,9 @@ import MapKit
 
     /// Whichever comes first, the map or giving up on it.
     @MainActor private final class Answer {
-        var waiting: CheckedContinuation<NSImage?, Never>?
-        func give(_ image: sending NSImage?) {
-            waiting?.resume(returning: image)
+        var waiting: CheckedContinuation<(image: NSImage, area: MKMapRect)?, Never>?
+        func give(_ picture: sending (image: NSImage, area: MKMapRect)?) {
+            waiting?.resume(returning: picture)
             waiting = nil
         }
     }
